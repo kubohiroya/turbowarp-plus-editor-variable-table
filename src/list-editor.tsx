@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: MPL-2.0
+/** The content of one variable's tab: the list as a table or a tree. The host owns the list and applies each change. */
+import * as React from 'react';
+import {useReactTable, getCoreRowModel, getSortedRowModel, getFilteredRowModel, type ColumnDef, type SortingState} from '@tanstack/react-table';
+import {useVirtualizer} from '@tanstack/react-virtual';
+import * as m from './model.ts';
+import {labels, type Labels} from './labels.ts';
+import type {Decoded, Json, JsonType, ListItem, Path, Schema, Splice, Storage} from './model.ts';
+
+export interface ListEditorProps {
+    name: string;
+    items: readonly ListItem[];
+    storage: Storage;
+    /** The declared schema of one item. Without it the types come from the items. */
+    schema?: Schema;
+    /** Without it the type is only shown, not declared. */
+    onDeclare?(schema: Schema | undefined): void;
+    /** Apply a change to the list as it is now. False when the items it replaces are no longer there. */
+    onSplice(splice: Splice): boolean;
+    onUndo?(): void;
+    onRedo?(): void;
+    japanese?: boolean;
+}
+const Text = React.createContext<Labels>(labels(true));
+const useText = () => React.useContext(Text);
+type Row = {index: number; item: Decoded};
+type Edit = {index: number; path: Path; before: Json | undefined; raw: ListItem; count: number; text: string; type: JsonType | 'missing'; error?: string};
+
+const rowHeight = 40;
+const width = (text: string) => [...text].reduce((sum, char) => sum + (char > '\u00ff' ? 14 : 8), 0);
+const pathId = (path: Path) => JSON.stringify(path);
+const show = (value: Json) => typeof value === 'string' ? value : JSON.stringify(value);
+
+function Value({value}: {value: Json | undefined}) {
+    const t = useText();
+    if (value === undefined) return <span className="v missing">—</span>;
+    if (value === null) return <span className="v null">null</span>;
+    if (value === '') return <span className="v null">{t.emptyText}</span>;
+    if (typeof value === 'object') {
+        return <span className="v box">{Array.isArray(value) ? `[${value.length}]` : `{${Object.keys(value).length}}`}</span>;
+    }
+    return <span className={'v ' + typeof value}>{String(value)}</span>;
+}
+
+const rank = (value: Json | undefined) => ['number', 'string', 'boolean', 'array', 'object', 'null'].indexOf(m.typeOf(value!));
+const compare = (a: Json, b: Json) => rank(a) - rank(b) ||
+    (typeof a === 'string' ? a.localeCompare(b as string, 'ja', {numeric: true}) :
+        m.isContainer(a) ? show(a).length - show(b).length : Number(a) - Number(b));
+
+/** Edits of one value. Kept outside the cell, so the draft stays while the project changes the rows around it. */
+function useEditing({items, storage, onSplice}: ListEditorProps, t: Labels) {
+    const [edit, setEdit] = React.useState<Edit | null>(null);
+    const now = React.useRef(items);
+    now.current = items;
+    const read = (index: number, path: Path) => {
+        const raw = now.current[index];
+        const item = raw === undefined ? undefined : storage.decode(raw);
+        return !item ? undefined : item.ok ? m.getAt(item.value, path) : item.text;
+    };
+    const write = (index: number, path: Path, next: Json | undefined) => {
+        const raw = now.current[index];
+        const item = storage.decode(raw);
+        const value = m.setAt(item.ok ? item.value : item.text, path, next);
+        return onSplice({index, removed: [raw], inserted: [storage.encode(value)]});
+    };
+    const start = (index: number, path: Path, type?: JsonType) => {
+        const before = read(index, path);
+        const current = before === undefined ? 'missing' : m.typeOf(before);
+        const blank = before === undefined || m.isContainer(before);
+        setEdit({index, path, before, raw: now.current[index], count: now.current.length,
+            text: blank ? '' : String(before), type: before === undefined && type ? type : current});
+    };
+    const changed = edit && (JSON.stringify(read(edit.index, edit.path)) !== JSON.stringify(edit.before) ||
+        (items.length !== edit.count && !storage.same(items[edit.index], edit.raw)));
+    /** Returns whether the edit is over. */
+    const commit = (force = false) => {
+        if (!edit) return true;
+        if (edit.index >= now.current.length) { setEdit(null); return true; }
+        const same = edit.type === (edit.before === undefined ? 'missing' : m.typeOf(edit.before)) &&
+            (m.isContainer(edit.before) || edit.before === undefined || edit.text === String(edit.before));
+        if (same) { setEdit(null); return true; }
+        if (changed && !force) return false;
+        const next = edit.type === 'missing' ? undefined : m.parseInput(edit.text, edit.type);
+        if (next === undefined && edit.type !== 'missing') {
+            setEdit({...edit, error: edit.type === 'number' ? t.notNumber : t.notBoolean});
+            return false;
+        }
+        write(edit.index, edit.path, next);
+        setEdit(null);
+        return true;
+    };
+    return {edit, setEdit, start, commit, changed: Boolean(changed), current: edit ? read(edit.index, edit.path) : undefined, write};
+}
+type Editing = ReturnType<typeof useEditing>;
+
+function EditBox({editing, label, removable, after}: {editing: Editing; label: string; removable: boolean; after(): void}) {
+    const t = useText();
+    const {edit, setEdit, commit} = editing;
+    const box = React.useRef<HTMLDivElement>(null);
+    React.useEffect(() => {
+        const input = box.current?.querySelector<HTMLInputElement | HTMLSelectElement>('[data-value]') ?? box.current?.querySelector('select');
+        input?.focus();
+        if (input instanceof HTMLInputElement) input.select();
+    }, [edit?.type]);
+    if (!edit) return null;
+    const types: (Edit['type'])[] = ['string', 'number', 'boolean'];
+    if (edit.path.length) types.push('null');
+    types.push('object', 'array');
+    if (removable) types.push('missing');
+    return <div className="editbox" ref={box}
+        onBlur={event => { if (!box.current?.contains(event.relatedTarget as Node)) commit(); }}
+        onKeyDown={event => {
+            event.stopPropagation();
+            // Enter also accepts a conversion of an input method.
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === 'Escape') { event.preventDefault(); setEdit(null); after(); }
+            if (event.key === 'Enter') { event.preventDefault(); if (commit()) after(); }
+        }}>
+        {edit.type === 'boolean' ? <select data-value aria-label={label} value={edit.text}
+            onChange={event => setEdit({...edit, text: event.target.value, error: undefined})}>
+            <option value="true">true</option><option value="false">false</option></select> :
+            ['string', 'number'].includes(edit.type) ? <input data-value aria-label={label} value={edit.text}
+                inputMode={edit.type === 'number' ? 'decimal' : 'text'} aria-invalid={Boolean(edit.error)}
+                onChange={event => setEdit({...edit, text: event.target.value, error: undefined})} /> :
+                <span className="fixed">{edit.type === 'object' ? '{ }' : edit.type === 'array' ? '[ ]' : t.types[edit.type]}</span>}
+        <select aria-label={t.type} value={edit.type} onChange={event => {
+            const type = event.target.value as Edit['type'];
+            const text = type === 'boolean' && !/^(true|false)$/.test(edit.text) ? 'false' : edit.text;
+            setEdit({...edit, type, text, error: undefined});
+        }}>{types.map(type => <option key={type} value={type}>{t.types[type]}</option>)}</select>
+        {edit.error && <span className="error" role="alert">{edit.error}</span>}
+    </div>;
+}
+
+function Conflict({editing}: {editing: Editing}) {
+    const t = useText();
+    if (!editing.edit || !editing.changed) return null;
+    return <div className="conflict" role="alert" onMouseDown={event => event.preventDefault()}>
+        <span>{t.changed(editing.edit.index + 1)}<Value value={editing.current} /></span>
+        <button type="button" onClick={() => editing.commit(true)}>{t.overwrite}</button>
+        <button type="button" onClick={() => editing.setEdit(null)}>{t.keep}</button>
+    </div>;
+}
+
+function Table({props, rows, kind, keys, schema, editing, selected, select, openTree}: {
+    props: ListEditorProps; rows: Row[]; kind: m.Kind; keys: (string | number)[]; schema: Schema; editing: Editing;
+    selected: number; select(index: number): void; openTree(index: number, path: Path): void;
+}) {
+    const t = useText();
+    const [sorting, setSorting] = React.useState<SortingState>([]);
+    const [filter, setFilter] = React.useState('');
+    const [cell, setCell] = React.useState({row: 0, column: 0});
+    const scroller = React.useRef<HTMLDivElement>(null);
+    const keyId = JSON.stringify([kind, keys]);
+    const paths = React.useMemo(() => new Map<string, Path>(kind === 'scalars' ? [['value', []]] : keys.map(key => ['k:' + key, [key]])), [keyId]);
+    const valueOf = (item: Decoded, path: Path) => {
+        if (!item.ok) return undefined;
+        const right = kind === 'scalars' || (Array.isArray(item.value) === (kind === 'matrix' || kind === 'nested') && m.isContainer(item.value));
+        return right ? m.getAt(item.value, path) : undefined;
+    };
+    const columns = React.useMemo<ColumnDef<Row, Json | undefined>[]>(() => [...paths].map(([id, path]) => {
+        const header = kind === 'scalars' ? t.value : typeof path[0] === 'number' ? String(path[0] + 1) : String(path[0]);
+        const widest = rows.slice(0, 100).reduce((max, {item}) => {
+            const value = valueOf(item, path);
+            return Math.max(max, value === undefined || m.isContainer(value) ? 0 : value === '' ? 68 : width(String(value)));
+        }, width(header) + 22);
+        return {id, header, accessorFn: row => valueOf(row.item, path), size: Math.min(280, Math.max(kind === 'matrix' ? 56 : 84, widest + 26)),
+            minSize: 48, sortUndefined: 'last' as const,
+            sortingFn: (a, b, column) => compare(a.getValue(column) as Json, b.getValue(column) as Json)};
+    }), [keyId, t]);
+    const table = useReactTable({
+        data: rows, columns, state: {sorting, globalFilter: filter}, onSortingChange: setSorting, onGlobalFilterChange: setFilter,
+        getRowId: row => String(row.index), columnResizeMode: 'onChange',
+        globalFilterFn: (row, _column, text: string) => {
+            const {item} = row.original;
+            return (item.ok ? show(item.value) : item.text).toLowerCase().includes(text.toLowerCase());
+        },
+        getColumnCanGlobalFilter: () => true,
+        getCoreRowModel: getCoreRowModel(), getSortedRowModel: getSortedRowModel(), getFilteredRowModel: getFilteredRowModel()
+    });
+    // The rows stay in place while a cell is edited, even when the project changes the values they are sorted by.
+    const live = table.getRowModel().rows.map(row => row.original.index);
+    const held = React.useRef(live);
+    if (!editing.edit) held.current = live;
+    const order = held.current.filter(index => index < rows.length);
+    const virtual = useVirtualizer({count: order.length, getScrollElement: () => scroller.current, estimateSize: () => rowHeight, overscan: 8});
+    const indexWidth = Math.max(44, String(rows.length).length * 9 + 22);
+    const heads = table.getFlatHeaders();
+    const loose = kind === 'mixed' ? Math.max(360, table.getTotalSize()) : table.getTotalSize();
+    const total = indexWidth + loose;
+    const focusCell = (row: number, column: number) => {
+        const next = {row: Math.max(0, Math.min(order.length - 1, row)), column: Math.max(0, Math.min(heads.length - 1, column))};
+        setCell(next);
+        if (order[next.row] !== undefined) select(order[next.row]);
+        virtual.scrollToIndex(next.row);
+        requestAnimationFrame(() => scroller.current?.querySelector<HTMLElement>(`[data-cell="${next.row}:${next.column}"]`)?.focus());
+    };
+    const open = (index: number, path: Path) => {
+        if (!editing.commit()) return;
+        const value = valueOf(rows[index].item, path);
+        if (m.isContainer(value)) openTree(index, path);
+        else editing.start(index, path, m.schemaTypes(m.schemaAt(schema, path))[0]);
+    };
+    return <>
+        <label className="search">{t.filter}<input type="search" value={filter} onChange={event => setFilter(event.target.value)} placeholder={t.filterHint} />
+            {filter && <span>{t.found(order.length)}</span>}</label>
+        <div className="grid" ref={scroller} role="grid" aria-label={props.name} aria-rowcount={rows.length + 1}>
+            <div className="head" role="row" style={{width: total}}>
+                <div className="cell num" role="columnheader" style={{width: indexWidth}}>#</div>
+                {heads.map(header => {
+                    const sorted = header.column.getIsSorted();
+                    const name = String(header.column.columnDef.header);
+                    return <div key={header.id} className="cell" role="columnheader" style={{width: header.getSize()}}
+                        aria-sort={sorted ? sorted === 'asc' ? 'ascending' : 'descending' : 'none'}>
+                        <button type="button" title={t.sort(name)} onClick={header.column.getToggleSortingHandler()}>
+                            <span>{name}</span>{sorted && <i>{sorted === 'asc' ? '▲' : '▼'}</i>}</button>
+                        <span className="resize" onMouseDown={header.getResizeHandler()} onTouchStart={header.getResizeHandler()} />
+                    </div>;
+                })}
+            </div>
+            <div style={{height: virtual.getTotalSize(), width: total, position: 'relative'}}>
+                {virtual.getVirtualItems().map(({index: place, start}) => {
+                    const index = order[place];
+                    const {item} = rows[index];
+                    const fitsTable = item.ok && (kind === 'scalars' || (m.isContainer(item.value) && Array.isArray(item.value) !== (kind === 'objects' || kind === 'mixed')));
+                    const cells: {path: Path; value: Json | undefined; size: number; bad: boolean}[] = fitsTable ? heads.map(header => {
+                        const path = paths.get(header.column.id)!;
+                        const value = valueOf(item, path);
+                        const declared = m.schemaAt(props.schema, path);
+                        const bad = Boolean(props.schema) && !m.fits(value, declared, kind === 'objects' && Boolean(props.schema!.required?.includes(String(path[0]))));
+                        return {path, value, size: header.getSize(), bad};
+                    }) : [{path: [], value: item.ok ? item.value : item.text, size: loose, bad: Boolean(props.schema)}];
+                    return <div key={index} role="row" aria-rowindex={index + 2} className={'row' + (index === selected ? ' on' : '')} style={{transform: `translateY(${start}px)`, width: total}}>
+                        <div className="cell num" role="rowheader" style={{width: indexWidth}} onClick={() => select(index)}>{index + 1}</div>
+                        {cells.map(({path, value, size, bad}, column) => {
+                            const {edit} = editing;
+                            const active = edit && edit.index === index && pathId(edit.path) === pathId(path);
+                            const label = t.item(index + 1, path.join('.'));
+                            return <div key={column} role="gridcell" data-cell={`${place}:${column}`} style={{width: size}}
+                                className={'cell' + (active ? ' editing' : '') + (bad ? ' bad' : '') + (fitsTable ? '' : ' whole')}
+                                title={bad ? t.mismatch(value === undefined ? t.requiredMissing : t.types[m.typeOf(value)]) : undefined}
+                                tabIndex={cell.row === place && cell.column === column ? 0 : -1}
+                                onFocus={event => { if (event.target === event.currentTarget) { setCell({row: place, column}); select(index); } }}
+                                onClick={() => { if (!active) open(index, path); }}
+                                onKeyDown={event => {
+                                    const move = ({ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1]} as Record<string, number[]>)[event.key];
+                                    if (move) { event.preventDefault(); focusCell(place + move[0], column + move[1]); }
+                                    if (event.key === 'Enter' || event.key === 'F2') { event.preventDefault(); open(index, path); }
+                                }}>
+                                {active ? <EditBox editing={editing} label={label} removable={typeof path[0] === 'string'} after={() => focusCell(place, column)} /> :
+                                    <>{!item.ok && <em>{t[item.reason]}</em>}<Value value={value} /></>}
+                            </div>;
+                        })}
+                    </div>;
+                })}
+            </div>
+            {!rows.length && <p className="empty">{t.empty}</p>}
+        </div>
+    </>;
+}
+
+type TreeNode = {index: number; path: Path; key: string; value: Json; level: number; broken?: boolean};
+const nodeId = (index: number, path: Path) => pathId([index, ...path]);
+
+function Tree({props, rows, schema, editing, selected, select, open, setOpen}: {
+    props: ListEditorProps; rows: Row[]; schema: Schema; editing: Editing; selected: number; select(index: number): void;
+    open: ReadonlySet<string>; setOpen(next: ReadonlySet<string>): void;
+}) {
+    const scroller = React.useRef<HTMLDivElement>(null);
+    const t = useText();
+    const [adding, setAdding] = React.useState<{id: string; name: string; error?: string} | null>(null);
+    // Only what is unfolded becomes a node, so a long list costs its rows and nothing more.
+    const nodes = React.useMemo(() => {
+        const out: TreeNode[] = [];
+        const visit = (index: number, path: Path, key: string, value: Json, level: number, broken?: boolean) => {
+            out.push({index, path, key, value, level, broken});
+            if (!m.isContainer(value) || !open.has(nodeId(index, path))) return;
+            if (Array.isArray(value)) value.forEach((item, at) => visit(index, [...path, at], String(at + 1), item, level + 1));
+            else for (const [name, item] of Object.entries(value)) visit(index, [...path, name], name, item, level + 1);
+        };
+        rows.forEach(({index, item}) => visit(index, [], String(index + 1), item.ok ? item.value : item.text, 0, !item.ok));
+        return out;
+    }, [rows, open]);
+    const virtual = useVirtualizer({count: nodes.length, getScrollElement: () => scroller.current, estimateSize: () => rowHeight, overscan: 8});
+    React.useEffect(() => {
+        const at = nodes.findIndex(node => node.index === selected);
+        if (at > 0) virtual.scrollToIndex(at, {align: 'start'});
+    }, []);
+    const flip = (id: string) => {
+        const next = new Set(open);
+        if (!next.delete(id)) next.add(id);
+        setOpen(next);
+    };
+    const add = ({index, path, value}: TreeNode, name?: string) => {
+        const key = Array.isArray(value) ? value.length : name!;
+        const declared = m.schemaAt(schema, [...path, key]);
+        editing.write(index, [...path, key], m.emptyValue(declared));
+        setOpen(new Set([...open, nodeId(index, path)]));
+        setAdding(null);
+    };
+    return <div className="grid tree" ref={scroller} role="tree" aria-label={props.name}>
+        <div style={{height: virtual.getTotalSize(), position: 'relative'}}>
+            {virtual.getVirtualItems().map(({index: place, start}) => {
+                const node = nodes[place];
+                const id = nodeId(node.index, node.path);
+                const box = m.isContainer(node.value);
+                const {edit} = editing;
+                const active = edit && edit.index === node.index && pathId(edit.path) === pathId(node.path);
+                const parent = node.path.length ? node.path[node.path.length - 1] : undefined;
+                return <div key={id} role="treeitem" aria-level={node.level + 1} aria-expanded={box ? open.has(id) : undefined} aria-selected={node.index === selected}
+                    className={'node' + (node.index === selected ? ' on' : '')} style={{transform: `translateY(${start}px)`, paddingInlineStart: 6 + node.level * 20}}
+                    onClick={() => select(node.index)}>
+                    {box ? <button type="button" className="fold" aria-label={t.fold(node.key, open.has(id))} onClick={() => flip(id)}>{open.has(id) ? '▼' : '▶'}</button> : <span className="fold" />}
+                    <span className={'key' + (typeof parent === 'string' ? '' : ' at')}>{node.key}</span>
+                    {active ? <EditBox editing={editing} label={node.key} removable={typeof parent === 'string'} after={() => undefined} /> :
+                        <button type="button" className="leaf" onClick={() => { if (!editing.commit()) return; if (box) flip(id); else editing.start(node.index, node.path); }}>
+                            {node.broken && <em>{t.syntax}</em>}<Value value={node.value} /></button>}
+                    {adding?.id === id ? <form className="addkey" onSubmit={event => {
+                        event.preventDefault();
+                        if (!adding.name) return setAdding({...adding, error: t.nameNeeded});
+                        if (Object.hasOwn(node.value as object, adding.name)) return setAdding({...adding, error: t.nameTaken});
+                        add(node, adding.name);
+                    }}><input autoFocus aria-label={t.keyName} placeholder={t.keyName} value={adding.name} onChange={event => setAdding({id, name: event.target.value})}
+                            onKeyDown={event => { if (event.key === 'Escape') setAdding(null); }} /><button>{t.add}</button>{adding.error && <span className="error" role="alert">{adding.error}</span>}</form> : <>
+                        {box && <button type="button" className="tool" title={Array.isArray(node.value) ? t.addElement : t.addKey} aria-label={t.addTo(node.key)}
+                            onClick={() => Array.isArray(node.value) ? add(node) : setAdding({id, name: ''})}>＋</button>}
+                        {node.path.length > 0 && !active && <button type="button" className="tool" title={t.remove} aria-label={t.removeKey(node.key)}
+                            onClick={() => editing.write(node.index, node.path, undefined)}>×</button>}</>}
+                </div>;
+            })}
+        </div>
+    </div>;
+}
+
+export function ListEditor(props: ListEditorProps) {
+    const {items, storage, onSplice} = props;
+    const t = labels(props.japanese ?? true);
+    // A running project changes a few items at a time, so the others are not read again.
+    const last = React.useRef<{items: readonly ListItem[]; rows: Row[]; storage: Storage} | undefined>(undefined);
+    const rows = React.useMemo<Row[]>(() => {
+        const old = last.current?.storage === storage ? last.current : undefined;
+        return items.map((raw, index) => old && index < old.items.length && old.items[index] === raw ? old.rows[index] : {index, item: storage.decode(raw)});
+    }, [items, storage]);
+    last.current = {items, rows, storage};
+    const decoded = React.useMemo(() => rows.map(row => row.item), [rows]);
+    const kind = React.useMemo(() => m.inferKind(decoded), [decoded]);
+    const keys = React.useMemo(() => m.columnKeys(decoded, kind), [decoded, kind]);
+    const inferred = React.useMemo(() => m.inferSchema(decoded.flatMap(item => item.ok ? [item.value] : [])), [decoded]);
+    const schema = props.schema ?? inferred;
+    const [view, setView] = React.useState<'table' | 'tree'>(kind === 'nested' ? 'tree' : 'table');
+    const [selected, setSelected] = React.useState(0);
+    const [open, setOpen] = React.useState<ReadonlySet<string>>(() => new Set(kind === 'nested' ? [nodeId(0, []), nodeId(0, [0])] : []));
+    const [column, setColumn] = React.useState<{name: string; error?: string} | null>(null);
+    const editing = useEditing(props, t);
+    const at = Math.min(selected, items.length - 1);
+    const openTree = (index: number, path: Path) => {
+        setOpen(new Set([...open, ...Array.from({length: path.length + 1}, (_, length) => nodeId(index, path.slice(0, length)))]));
+        setSelected(index);
+        setView('tree');
+    };
+    const change = (view: 'table' | 'tree') => { if (editing.commit()) setView(view); };
+    const addRow = () => {
+        if (!editing.commit()) return;
+        const index = items.length ? at + 1 : 0;
+        const value = m.emptyValue(schema, kind === 'matrix' || kind === 'nested' ? keys.length : 0);
+        if (onSplice({index, removed: [], inserted: [storage.encode(value)]})) setSelected(index);
+    };
+    const move = (step: number) => {
+        const first = step < 0 ? at - 1 : at;
+        if (first < 0 || first + 1 >= items.length || !editing.commit()) return;
+        if (onSplice({index: first, removed: [items[first], items[first + 1]], inserted: [items[first + 1], items[first]]})) setSelected(at + step);
+    };
+    const addColumn = (name?: string) => {
+        const key = name ?? keys.length;
+        const inserted = rows.map(({item}, index) => item.ok && m.isContainer(item.value) && Array.isArray(item.value) === (typeof key === 'number') ?
+            storage.encode(m.setAt(item.value, [key], m.emptyValue(typeof key === 'number' ? inferred.items : undefined))) : items[index]);
+        onSplice({index: 0, removed: [...items], inserted});
+        setColumn(null);
+    };
+    const raw = items[at];
+    return <Text.Provider value={t}><section className="tw-variable-table">
+        <div className="bar">
+            <div className="switch" role="group" aria-label={t.view}>
+                <button type="button" aria-pressed={view === 'table'} onClick={() => change('table')}>{t.table}</button>
+                <button type="button" aria-pressed={view === 'tree'} onClick={() => change('tree')}>{t.tree}</button>
+            </div>
+            <span className="kind">{t.kinds[kind]} · {t.count(items.length)}</span>
+            <button type="button" disabled={!props.onUndo} onClick={props.onUndo}>{t.undo}</button>
+            <button type="button" disabled={!props.onRedo} onClick={props.onRedo}>{t.redo}</button>
+        </div>
+        <Conflict editing={editing} />
+        {view === 'table' ? <Table {...{props, rows, kind, keys, schema, editing, openTree}} selected={at} select={setSelected} /> :
+            <Tree {...{props, rows, schema, editing, open, setOpen}} selected={at} select={setSelected} />}
+        <div className="bar foot">
+            <button type="button" onClick={addRow}>{t.addRow}</button>
+            {kind !== 'scalars' && kind !== 'nested' && (column ? <form className="addkey" onSubmit={event => {
+                event.preventDefault();
+                if (!column.name) return setColumn({...column, error: t.nameNeeded});
+                if (keys.includes(column.name)) return setColumn({...column, error: t.nameTaken});
+                addColumn(column.name);
+            }}><input autoFocus aria-label={t.columnName} placeholder={t.columnName} value={column.name} onChange={event => setColumn({name: event.target.value})}
+                    onKeyDown={event => { if (event.key === 'Escape') setColumn(null); }} /><button>{t.add}</button>{column.error && <span className="error" role="alert">{column.error}</span>}</form> :
+                <button type="button" onClick={() => { if (editing.commit()) kind === 'matrix' ? addColumn() : setColumn({name: ''}); }}>{t.addColumn}</button>)}
+            {at >= 0 && <span className="picked"><b>{t.nth(at + 1)}</b>
+                <button type="button" aria-label={t.up(at + 1)} disabled={at === 0} onClick={() => move(-1)}>↑</button>
+                <button type="button" aria-label={t.down(at + 1)} disabled={at === items.length - 1} onClick={() => move(1)}>↓</button>
+                <button type="button" aria-label={t.removeItem(at + 1)} onClick={() => { if (editing.commit()) onSplice({index: at, removed: [raw], inserted: []}); }}>{t.remove}</button></span>}
+        </div>
+        {at >= 0 && <div className="raw"><b>{t.raw}</b><code>{typeof raw === 'string' ? raw || t.emptyRaw : JSON.stringify(raw)}</code></div>}
+        <details className="schema"><summary>{t.schema}{props.schema ? t.declared : t.undeclared}</summary>
+            {props.onDeclare && <><p>{props.schema ? t.declaredHelp : t.undeclaredHelp}</p>
+                <button type="button" onClick={() => props.onDeclare!(props.schema ? undefined : inferred)}>{props.schema ? t.undeclare : t.declare}</button></>}
+            <pre>{JSON.stringify(schema, null, 2)}</pre></details>
+    </section></Text.Provider>;
+}
