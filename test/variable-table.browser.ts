@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from 'node:assert/strict';
+import {after, before, test} from 'node:test';
+import {build} from 'esbuild';
+import {chromium, type Browser, type Page} from '@playwright/test';
+
+const host = `
+import {mountVariableTable} from './dist/index.js';
+const j = JSON.stringify;
+const list = (name, value) => ({id: name, name, type: 'list', value});
+const variables = Object.fromEntries([
+    list('scores', [j({name: 'A', score: 82, tags: ['x', 'y']}), j({name: 'B', score: 47}), j({name: 'C', score: null, memo: ''})]),
+    list('maze', ['[1,1,1]', '[1,0,1]']), list('floors', ['[[1,2],[3,4]]']),
+    list('mixed', [j({a: 1}), '{"a":', 'memo', '{"id":12345678901234567890}']),
+    list('full', Array(200000).fill('x')),
+    list('log', Array.from({length: 10000}, (_, i) => j({t: i, x: i % 7})))].map(item => [item.id, item]));
+const targets = {cat: {variables}};
+window.changes = 0; window.gone = 0; window.locale = 'ja';
+window.vm = {runtime: {getTargetById: id => targets[id], emitProjectChanged: () => window.changes++},
+    setVariableValue(target, id, value) { targets[target].variables[id].value = value; return true; }};
+window.value = id => variables[id].value;
+window.show = id => { window.mounted?.dispose(); document.querySelector('#host').replaceChildren();
+    window.mounted = mountVariableTable(document.querySelector('#host'), {vm, targetId: 'cat', variableId: id, getLocale: () => window.locale, onGone: () => window.gone++}); };
+window.remove = id => { delete variables[id]; };
+`;
+let browser: Browser;
+before(async () => { browser = await chromium.launch(process.env.CHROMIUM ? {executablePath: process.env.CHROMIUM} : {}); });
+after(() => browser.close());
+
+for (const react of ['react', 'react-16'] as const) {
+    const run = (name: string, body: (page: Page) => Promise<void>) => test(`${react}: ${name}`, async () => {
+        const bundle = await build({stdin: {contents: host, resolveDir: new URL('..', import.meta.url).pathname}, bundle: true, write: false,
+            format: 'iife', define: {'process.env.NODE_ENV': '"production"'},
+            alias: react === 'react' ? {} : {react: 'react-16', 'react-dom': 'react-dom-16'}});
+        const page = await browser.newPage({viewport: {width: 800, height: 640}});
+        page.setDefaultTimeout(5000);
+        const errors: string[] = [];
+        page.on('pageerror', error => errors.push(error.message));
+        await page.setContent('<!DOCTYPE html><html lang="ja"><body style="margin:0"><div id="host" style="height:640px"></div></body></html>');
+        await page.addScriptTag({content: bundle.outputFiles[0].text});
+        try {
+            await body(page);
+            assert.deepEqual(errors, []);
+        } finally {
+            await page.close();
+        }
+    });
+    const show = (page: Page, id: string) => page.evaluate(name => (window as any).show(name), id);
+    const value = (page: Page, id: string) => page.evaluate(name => (window as any).value(name), id) as Promise<unknown[]>;
+    const cell = (page: Page, row: number, column: number) => page.locator(`[data-cell="${row}:${column}"]`);
+    const type = async (page: Page, text: string) => { await page.locator('[data-value]').fill(text); await page.keyboard.press('Enter'); };
+
+    run('a cell keeps its type, and undo puts the item back', async page => {
+        await show(page, 'scores');
+        await cell(page, 0, 1).click();
+        await type(page, 'x');
+        assert.equal(await page.locator('.error').count(), 1);
+        await type(page, '90');
+        assert.equal((await value(page, 'scores'))[0], '{"name":"A","score":90,"tags":["x","y"]}');
+        await cell(page, 0, 0).click();
+        await type(page, '7');
+        assert.equal((await value(page, 'scores'))[0], '{"name":"7","score":90,"tags":["x","y"]}');
+        assert.equal(await page.evaluate(() => (window as any).changes), 2);
+        await page.getByRole('button', {name: '元に戻す'}).click();
+        await page.getByRole('button', {name: '元に戻す'}).click();
+        assert.equal((await value(page, 'scores'))[0], '{"name":"A","score":82,"tags":["x","y"]}');
+    });
+    run('no key, null and empty text look different, and sorting leaves the list alone', async page => {
+        await show(page, 'scores');
+        const before = await value(page, 'scores');
+        assert.deepEqual(await Promise.all([cell(page, 0, 3), cell(page, 2, 1), cell(page, 2, 3)].map(item => item.innerText())), ['—', 'null', '空の文字列']);
+        await page.locator('.head button', {hasText: 'score'}).click();
+        await page.locator('.head button', {hasText: 'score'}).click();
+        assert.deepEqual(await value(page, 'scores'), before);
+    });
+    run('a nested value opens in the tree', async page => {
+        await show(page, 'scores');
+        await cell(page, 0, 2).click();
+        await page.locator('.node', {hasText: 'x'}).locator('.leaf').last().click();
+        await type(page, 'z');
+        assert.match(String((await value(page, 'scores'))[0]), /"tags":\["z","y"\]/);
+        await show(page, 'floors');
+        assert.equal(await page.getByRole('tree').count(), 1);
+    });
+    run('the project changes the cell being edited', async page => {
+        await show(page, 'scores');
+        await cell(page, 1, 1).click();
+        await page.locator('[data-value]').fill('100');
+        await page.evaluate(() => { (window as any).value('scores')[1] = '{"name":"B","score":5}'; });
+        await page.locator('.conflict').waitFor();
+        await page.keyboard.press('Enter');
+        assert.equal((await value(page, 'scores'))[1], '{"name":"B","score":5}');
+        await page.getByRole('button', {name: '入力した値で上書き'}).click();
+        assert.equal((await value(page, 'scores'))[1], '{"name":"B","score":100}');
+        await page.evaluate(() => { (window as any).value('scores')[1] = 'gone'; });
+        await page.getByRole('button', {name: '元に戻す'}).click();
+        assert.equal((await value(page, 'scores'))[1], 'gone');
+        await page.getByRole('status').waitFor();
+    });
+    run('rows and columns of a 2D array', async page => {
+        await show(page, 'maze');
+        await page.getByRole('button', {name: '列を追加'}).click();
+        await page.getByRole('button', {name: '行を追加'}).click();
+        assert.deepEqual(await value(page, 'maze'), ['[1,1,1,0]', '[0,0,0,0]', '[1,0,1,0]']);
+    });
+    run('unreadable items stay as they are', async page => {
+        await show(page, 'mixed');
+        assert.equal(await page.locator('em').count(), 2);
+        await cell(page, 0, 0).click();
+        await type(page, '2');
+        assert.deepEqual(await value(page, 'mixed'), ['{"a":2}', '{"a":', 'memo', '{"id":12345678901234567890}']);
+    });
+    run('a long list draws what is in sight, and a full list takes no more', async page => {
+        await show(page, 'log');
+        assert.ok(await page.locator('.row').count() < 60);
+        await page.locator('.grid').evaluate(element => { element.scrollTop = element.scrollHeight; });
+        await page.locator('.row', {hasText: '10000'}).waitFor();
+        await show(page, 'full');
+        await page.getByRole('button', {name: '行を追加'}).click();
+        await page.getByRole('status').waitFor();
+        assert.equal((await value(page, 'full')).length, 200000);
+    });
+    run('the language follows the editor, and a removed variable is reported once', async page => {
+        await show(page, 'maze');
+        await page.evaluate(() => { (window as any).locale = 'en'; });
+        await page.getByRole('button', {name: 'Add row'}).waitFor();
+        await page.evaluate(() => (window as any).remove('maze'));
+        await page.waitForTimeout(400);
+        assert.equal(await page.evaluate(() => (window as any).gone), 1);
+    });
+}

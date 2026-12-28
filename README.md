@@ -1,1 +1,51 @@
 # turbowarp-plus-editor-variable-table
+
+English | [日本語](README.ja.md)
+
+Edits a list variable that holds objects or arrays as a table or a tree, for TurboWarp Plus Editor.
+
+## What it does
+
+- **Table**: one row for each item. The columns are the properties of a list of objects, or the positions of a 2D array. Sorting and filtering change the view only, never the order of the list.
+- **Tree**: for nested values, arrays of three or more dimensions, and values of uneven shape. Pressing a `[2]` or `{3}` cell of the table opens that place in the tree.
+- **Types**: a cell keeps its type (text, number, boolean, null and so on). A missing key, null and empty text look different.
+- **Running projects**: the values are followed. When the item being edited changes, you choose to overwrite it or keep it. Undo works only while the items it would change are as you left them.
+- **Unreadable items**: an item that is not JSON, or holds an integer that reading would round, stays as its original text.
+
+## How values are held
+
+One item of the list holds one object or array. Only a `Storage` knows how; the table, the tree and the edits do not.
+
+| `Storage` | One item | State |
+|---|---|---|
+| `jsonText` (default) | JSON text, which Scratch can open too | In use |
+| `native` | The object or array itself | Conversion and tests only; not used in the editor |
+
+With `native`, blocks must replace an item with a new value rather than change it in place, because a clone shares its items with the original sprite. `convert(items, from, to)` converts either way.
+
+## Usage
+
+```ts
+import {mountVariableTable} from '@kubohiroya/turbowarp-plus-editor-variable-table';
+
+const table = mountVariableTable(element, {vm, targetId, variableId, getLocale, onGone: closeTab});
+table.dispose();
+```
+
+`element` needs a height. The styles go inside `element`, so it also works in a separate window. `onGone` is called once when the variable or its sprite no longer exists.
+
+`ListEditor` is a React component with no VM. `./model` holds the conversions and edits, with neither DOM nor VM.
+
+## Not yet
+
+- Saving a declared type. `ListEditor` takes `schema` and `onDeclare`, but `mountVariableTable` only shows the type guessed from the items.
+
+## Development
+
+Run `npm ci`, `npm test` and `npm run test:browser` with Node.js 26. The browser tests run on both React 16.14 and 18.
+
+Sorting and filtering use TanStack Table 8. The React version of 9 needs React 18, while scratch-gui uses React 16.
+
+## License
+
+MPL-2.0

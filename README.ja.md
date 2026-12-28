@@ -1,0 +1,51 @@
+# turbowarp-plus-editor-variable-table
+
+[English](README.md) | 日本語
+
+TurboWarp Plus Editor で、オブジェクトや配列を入れたリスト変数を、表またはツリーで編集するパッケージです。
+
+## できること
+
+- **表**：1項目を1行に並べます。オブジェクトのリストではプロパティが列になり、2次元配列では位置が列になります。並べ替えと絞り込みは表示だけを変え、リストの順番は変えません。
+- **ツリー**：入れ子の値、3次元以上の配列、形のそろわない値を編集します。表で `[2]` や `{3}` のセルを押すと、ツリーの該当箇所が開きます。
+- **値の種類**：セルの種類（文字列・数値・真偽・null など）を保って編集します。キーがないこと、null、空の文字列を区別して表示します。
+- **実行中の作品**：値の変化を追います。編集中の項目が変わったときは、上書きするか今の値を残すかを選びます。元に戻す操作は、対象の項目が変わっていないときだけ行います。
+- **読めない項目**：JSONとして読めない項目と、読み込むと丸められる大きな整数を含む項目は、元の文字列のまま残します。
+
+## 値の持ち方
+
+リストの1項目に、オブジェクトや配列を1つ入れます。項目の持ち方は `Storage` だけが知っていて、表・ツリー・編集の処理は知りません。
+
+| `Storage` | 1項目 | 状態 |
+|---|---|---|
+| `jsonText`（既定） | JSONの文字列。本家Scratchでも開ける | 使用中 |
+| `native` | オブジェクトや配列そのもの | 変換とテストだけ。エディターでは未使用 |
+
+`native` を使うには、ブロックが項目を直接書き換えず、新しい値に置き換える必要があります。分身は項目を元のスプライトと共有するためです。`convert(items, from, to)` で相互に変換できます。
+
+## 使い方
+
+```ts
+import {mountVariableTable} from '@kubohiroya/turbowarp-plus-editor-variable-table';
+
+const table = mountVariableTable(element, {vm, targetId, variableId, getLocale, onGone: closeTab});
+table.dispose();
+```
+
+`element` には高さが必要です。スタイルは `element` の中に入れるので、別ウィンドウでもそのまま表示されます。`onGone` は、変数かスプライトがなくなったときに一度だけ呼びます。
+
+`ListEditor` はVMにつながない React コンポーネントです。`./model` はDOMもVMも使わない変換と編集の処理です。
+
+## まだできないこと
+
+- 型の宣言の保存。`ListEditor` は `schema` と `onDeclare` を受け取りますが、`mountVariableTable` は中身から推定した型を表示するだけです。
+
+## 開発
+
+Node.js 26 で `npm ci`、`npm test`、`npm run test:browser` を実行します。ブラウザーのテストは React 16.14 と 18 の両方で行います。
+
+表の並べ替えと絞り込みには TanStack Table 8 を使います。9 の React 版は React 18 以上が必要で、scratch-gui の React 16 では使えません。
+
+## ライセンス
+
+MPL-2.0
