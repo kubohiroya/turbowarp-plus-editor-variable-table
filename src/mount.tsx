@@ -3,7 +3,7 @@
 import * as React from 'react';
 import {render, unmountComponentAtNode} from 'react-dom';
 import {css} from './css.ts';
-import {makeDeclaration, namedValues, removeDeclaration, type DeclaringTarget, type DeclaringVM} from './declare.ts';
+import {makeDeclaration, namedValues, removeDeclaration, type DeclaringTarget, type DeclaringVM, type ExtensionCatalog} from './declare.ts';
 import {labels} from './labels.ts';
 import {ListEditor} from './list-editor.tsx';
 import {readSchema} from './read-schema.ts';
@@ -25,10 +25,10 @@ export interface VariableTableOptions {
     /** How the list holds objects and arrays. JSON text unless told otherwise. */
     storage?: Storage;
     /**
-     * The address of an extension by its id. Asked for Named Values when the user declares a type and the project does not
-     * have it yet. Without this, the project must already have it.
+     * Where Named Values is found when the user declares a type and the project does not have it yet. Without this, the
+     * project must already have it.
      */
-    extensionUrl?(id: string): Promise<string | undefined>;
+    catalog?: ExtensionCatalog;
     /** Called once when the variable or its sprite no longer exists. */
     onGone?(): void;
 }
@@ -125,7 +125,7 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         const list = read();
         if (!list || making) return;
         setMaking(true);
-        const failure = await makeDeclaration({vm, targetId, list, text, extensionUrl: options.extensionUrl, isRead: () => readDeclaration(options)?.text === text});
+        const failure = await makeDeclaration({vm, targetId, list, text, catalog: options.catalog, isRead: () => readDeclaration(options)?.text === text});
         // The tab may have closed while the extension loaded.
         if (closed.current) return;
         setMaking(false);

@@ -60,17 +60,22 @@ test('a declaration that was edited or has blocks attached is left alone', async
     assert.equal(declaring().length, 1);
 });
 test('the extension is looked up only while it is missing, and a failure leaves nothing', async () => {
-    const asked: string[] = [];
-    const extensionUrl = async (id: string) => { asked.push(id); return 'https://example.com/values.js'; };
-    await makeDeclaration({...project().request, extensionUrl});
-    assert.deepEqual(asked, []);
+    let read = 0;
+    const listing = (extensions: unknown) => ({read: async () => { read++; return {catalog: {extensions}}; }});
+    const catalog = listing([{id: 'other', url: 'https://example.com/other.js'}, {id: namedValues, url: 'https://example.com/values.js'}]);
+    await makeDeclaration({...project().request, catalog});
+    assert.equal(read, 0);
     let urls: unknown;
     const missing = project({loaded: false, load: async given => { urls = given; }});
-    assert.equal(await makeDeclaration({...missing.request, extensionUrl}), undefined);
-    assert.deepEqual([asked, urls], [[namedValues], {[namedValues]: 'https://example.com/values.js'}]);
-    assert.deepEqual(await makeDeclaration(project({loaded: false}).request), {failed: 'extension'});
+    assert.equal(await makeDeclaration({...missing.request, catalog}), undefined);
+    assert.deepEqual(urls, {[namedValues]: 'https://example.com/values.js'});
+    for (const none of [undefined, listing([]), listing(undefined), listing([null, {id: namedValues}])]) {
+        assert.deepEqual(await makeDeclaration({...project({loaded: false}).request, catalog: none}), {failed: 'extension'});
+    }
+    const offline = {read: async () => { throw new Error('offline'); }};
+    assert.deepEqual(await makeDeclaration({...project({loaded: false}).request, catalog: offline}), {failed: 'extension', reason: 'offline'});
     const denied = project({loaded: false, load: async () => { throw new Error('denied'); }});
-    assert.deepEqual(await makeDeclaration({...denied.request, extensionUrl}), {failed: 'extension', reason: 'denied'});
+    assert.deepEqual(await makeDeclaration({...denied.request, catalog}), {failed: 'extension', reason: 'denied'});
     const sandboxed = project({reads: false});
     assert.deepEqual(await makeDeclaration(sandboxed.request), {failed: 'unread'});
     assert.deepEqual([denied, sandboxed].map(({blocks}) => Object.keys(blocks)), [['hat'], ['hat']]);

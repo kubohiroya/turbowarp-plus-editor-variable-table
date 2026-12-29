@@ -26,14 +26,16 @@ export interface DeclaringVM {
     shareBlocksToTarget?(blocks: {blocks: Block[]; extensionURLs: Record<string, string>}, targetId: string): Promise<unknown>;
     refreshWorkspace?(): void;
 }
+/** The list of extensions that the editor offers. */
+export interface ExtensionCatalog {read(signal: AbortSignal): Promise<{catalog: unknown}>}
 export interface Declaring {
     vm: DeclaringVM;
     targetId: string;
     list: {id: string; name: string};
     /** The schema as JSON text. */
     text: string;
-    /** Where the extension is, asked only while it is not loaded. */
-    extensionUrl?(id: string): Promise<string | undefined>;
+    /** Where the extension is found. Read only while it is not loaded. */
+    catalog?: ExtensionCatalog;
     /** Whether the new declaration is read. The extension cannot see the project when it runs in a sandbox. */
     isRead(): boolean;
 }
@@ -67,6 +69,13 @@ function blocksFor(target: DeclaringTarget, {list, text}: Declaring): Block[] {
         typed('under', ''), typed('schema', text)
     ];
 }
+const catalogTimeout = 15_000;
+/** Where the catalog has an extension. Whether the project may load it from there is up to the VM. */
+async function addressOf(catalog: ExtensionCatalog, id: string): Promise<string | undefined> {
+    const {extensions} = (await catalog.read(AbortSignal.timeout(catalogTimeout))).catalog as {extensions?: {id?: unknown; url?: unknown}[]};
+    const url = Array.isArray(extensions) ? extensions.find(entry => entry?.id === id)?.url : undefined;
+    return typeof url === 'string' ? url : undefined;
+}
 const show = (vm: DeclaringVM, targetId: string) => { if (vm.editingTarget?.id === targetId) vm.refreshWorkspace?.(); };
 
 /** Add the block to the sprite or stage that has the list. Nothing is left behind when it fails. */
@@ -78,7 +87,7 @@ export async function makeDeclaration(request: Declaring): Promise<Failure | und
     const extensionURLs: Record<string, string> = {};
     try {
         if (!vm.extensionManager?.isExtensionLoaded(namedValues)) {
-            const url = await request.extensionUrl?.(namedValues);
+            const url = request.catalog && await addressOf(request.catalog, namedValues);
             if (!url) return {failed: 'extension'};
             extensionURLs[namedValues] = url;
         }

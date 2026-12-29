@@ -21,7 +21,7 @@ window.vm = {runtime: {getTargetById: id => targets[id], emitProjectChanged: () 
 window.declare = (id, declaration) => { vm.runtime.ext_values = {getListDeclaration: (target, list) => target === 'cat' && list === id ? declaration : undefined}; };
 window.value = id => variables[id].value;
 window.show = id => { window.mounted?.dispose(); document.querySelector('#host').replaceChildren();
-    window.mounted = mountVariableTable(document.querySelector('#host'), {vm, targetId: 'cat', variableId: id, getLocale: () => window.locale, extensionUrl: async id => 'https://example.com/' + id + '.js', onGone: () => window.gone++}); };
+    window.mounted = mountVariableTable(document.querySelector('#host'), {vm, targetId: 'cat', variableId: id, getLocale: () => window.locale, catalog: {read: async () => ({catalog: {extensions: [{id: 'kubohiroyanamedvalues', url: 'https://example.com/kubohiroyanamedvalues.js'}]}})}, onGone: () => window.gone++}); };
 // A sprite with code, and an extension that reads the declaring block once it is loaded.
 window.code = ({loaded = true, fail} = {}) => {
     const blocks = {};
