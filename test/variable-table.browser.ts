@@ -21,7 +21,26 @@ window.vm = {runtime: {getTargetById: id => targets[id], emitProjectChanged: () 
 window.declare = (id, declaration) => { vm.runtime.ext_values = {getListDeclaration: (target, list) => target === 'cat' && list === id ? declaration : undefined}; };
 window.value = id => variables[id].value;
 window.show = id => { window.mounted?.dispose(); document.querySelector('#host').replaceChildren();
-    window.mounted = mountVariableTable(document.querySelector('#host'), {vm, targetId: 'cat', variableId: id, getLocale: () => window.locale, onGone: () => window.gone++}); };
+    window.mounted = mountVariableTable(document.querySelector('#host'), {vm, targetId: 'cat', variableId: id, getLocale: () => window.locale, extensionUrl: async id => 'https://example.com/' + id + '.js', onGone: () => window.gone++}); };
+// A sprite with code, and an extension that reads the declaring block once it is loaded.
+window.code = ({loaded = true, fail} = {}) => {
+    const blocks = {};
+    Object.assign(targets.cat, {id: 'cat', sprite: {name: 'ネコ'}, blocks: {_blocks: blocks, deleteBlock(id) { delete blocks[id]; }}});
+    const id = 'kubohiroyanamedvalues';
+    vm.extensionManager = {isExtensionLoaded: () => loaded};
+    vm.shareBlocksToTarget = async (given) => {
+        await new Promise(done => setTimeout(done, 50));
+        if (fail) throw new Error(fail);
+        window.urls = given.extensionURLs;
+        loaded = true;
+        vm.runtime.ext_values = {getListDeclaration: (target, list) => {
+            const made = Object.values(blocks).find(item => item.opcode === id + '_declareList' && blocks[item.inputs.LIST.block]?.fields.LIST.id === list);
+            return made && {text: blocks[made.inputs.SCHEMA.block].fields.TEXT.value};
+        }};
+        for (const item of given.blocks) blocks[item.id] = item;
+    };
+    window.blocks = blocks;
+};
 window.remove = id => { delete variables[id]; };
 `;
 let browser: Browser;
@@ -228,6 +247,51 @@ for (const react of ['react', 'react-16'] as const) {
         await declare(page, 'scores', {text: '{"type":"text"}'});
         await page.locator('.schema .error', {hasText: 'schema.type'}).waitFor();
         assert.equal(await page.locator('.bad').count(), 0);
+    });
+    run('a declaration is made from the guessed type after its content is shown, and undone', async page => {
+        await page.evaluate(() => (window as any).code({loaded: false}));
+        await show(page, 'scores');
+        await page.locator('.schema summary').click();
+        await page.getByRole('button', {name: '推定した型で宣言する…'}).click();
+        const panel = page.getByRole('group', {name: '次の宣言を作ります'});
+        const text = await panel.innerText();
+        for (const part of ['score：数値またはnull', 'memo：文字列（なくてもよい）', 'tags：配列（中身は文字列）（なくてもよい）', 'scores の各項目は Schema {"type":"object"',
+            'スプライト「ネコ」のコードの一番上', '「TurboWarp-Named-Values」も作品に加えます', 'Scratchでは開けません']) assert.ok(text.includes(part), part + ' / ' + text);
+        assert.deepEqual(await page.evaluate(() => Object.keys((window as any).blocks)), []);
+        if (process.env.SCREENSHOT) await page.screenshot({path: process.env.SCREENSHOT.replace('.png', '-declare.png')});
+        await page.getByRole('button', {name: 'やめる'}).click();
+        assert.equal(await page.evaluate(() => document.activeElement?.textContent), '推定した型で宣言する…');
+        await page.keyboard.press('Enter');
+        await page.getByRole('button', {name: '宣言を作る'}).click();
+        await page.locator('.schema summary', {hasText: '宣言あり'}).waitFor();
+        assert.deepEqual(await page.evaluate(() => (window as any).urls), {kubohiroyanamedvalues: 'https://example.com/kubohiroyanamedvalues.js'});
+        assert.equal(await page.locator('.bad').count(), 0);
+        await cell(page, 1, 1).click();
+        await page.getByLabel('種類').selectOption('string');
+        await page.locator('[data-value]').press('Enter');
+        assert.equal(await cell(page, 1, 1).getAttribute('aria-invalid'), 'true');
+        await page.getByRole('button', {name: '元に戻す'}).click();
+        assert.equal((await value(page, 'scores'))[1], '{"name":"B","score":47}');
+        await page.getByRole('button', {name: '元に戻す'}).click();
+        await page.locator('.schema summary', {hasText: 'なし（中身から推定）'}).waitFor();
+        await page.getByRole('button', {name: 'やり直す'}).click();
+        await page.locator('.schema summary', {hasText: '宣言あり'}).waitFor();
+        await page.getByRole('button', {name: 'やり直す'}).click();
+        assert.equal((await value(page, 'scores'))[1], '{"name":"B","score":"47"}');
+    });
+    run('a declaration that cannot be made says why, and an empty list has none to offer', async page => {
+        await page.evaluate(() => (window as any).code({fail: 'denied'}));
+        await show(page, 'mixed');
+        await page.locator('.schema summary').click();
+        await page.getByRole('button', {name: '推定した型で宣言する…'}).click();
+        await page.getByText('読めない2項目は、推定に使っていません。').waitFor();
+        await page.getByRole('button', {name: '宣言を作る'}).click();
+        await page.locator('.notice', {hasText: '加えられず、宣言を作れませんでした。（denied）'}).waitFor();
+        assert.ok(await page.getByRole('button', {name: '宣言を作る'}).isEnabled());
+        assert.ok(await page.getByRole('button', {name: '元に戻す'}).isDisabled());
+        await show(page, 'roster');
+        await page.locator('.schema summary').click();
+        assert.ok(await page.getByRole('button', {name: '推定した型で宣言する…'}).isDisabled());
     });
     run('a long list draws what is in sight, and a full list takes no more', async page => {
         await show(page, 'log');

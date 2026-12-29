@@ -7,6 +7,14 @@ import * as m from './model.ts';
 import {labels, type Labels} from './labels.ts';
 import type {Decoded, Json, JsonType, ListItem, Path, Schema, Splice, Storage} from './model.ts';
 
+export interface DeclarationMaker {
+    /** The sprite whose code gets the block. Undefined for the stage. */
+    readonly sprite?: string;
+    /** Whether the project gets the extension with the block as well. */
+    readonly addsExtension: boolean;
+    readonly busy: boolean;
+    make(schema: Schema): void;
+}
 export interface ListEditorProps {
     name: string;
     items: readonly ListItem[];
@@ -15,8 +23,8 @@ export interface ListEditorProps {
     schema?: Schema;
     /** What the project declares, by name or as JSON text, and why it gives no schema. */
     declaration?: {readonly text: string; readonly problem?: string};
-    /** Without it the type is only shown, not declared. */
-    onDeclare?(schema: Schema | undefined): void;
+    /** Declares the type guessed from the items. Without it the type is only shown. */
+    maker?: DeclarationMaker;
     /** Apply a change to the list as it is now. False when the items it replaces are no longer there. */
     onSplice(splice: Splice): boolean;
     onUndo?(): void;
@@ -376,6 +384,42 @@ function Tree({props, rows, schema, editing, selected, select, open, setOpen}: {
     </div>;
 }
 
+/** Shows what will be made and where, and makes it only after that. */
+function Declare({name, maker, guess, readable, unreadable}: {name: string; maker: DeclarationMaker; guess: Schema; readable: number; unreadable: number}) {
+    const t = useText();
+    // What was shown is what gets made, even when the project changes the items meanwhile.
+    const [shown, setShown] = React.useState<{schema: Schema; unreadable: number} | null>(null);
+    const panel = React.useRef<HTMLDivElement>(null);
+    const opener = React.useRef<HTMLButtonElement>(null);
+    const was = React.useRef(false);
+    React.useLayoutEffect(() => {
+        if (shown) panel.current?.focus();
+        else if (was.current) opener.current?.focus();
+        was.current = Boolean(shown);
+    }, [shown]);
+    if (!shown) {
+        return <><p>{readable ? t.undeclaredHelp : t.nothingToGuess}</p>
+            <button type="button" ref={opener} disabled={!readable} onClick={() => setShown({schema: guess, unreadable})}>{t.declare}</button>
+            <pre>{JSON.stringify(guess, null, 2)}</pre></>;
+    }
+    const {schema} = shown;
+    const types = (part: Schema | undefined) => m.schemaTypes(part).map(type => t.types[type]).join(t.or);
+    return <div className="make" role="group" aria-label={t.makeTitle} tabIndex={-1} ref={panel}
+        onKeyDown={event => { if (event.key === 'Escape' && !maker.busy) { event.preventDefault(); setShown(null); } }}>
+        <p><b>{t.makeTitle}</b></p>
+        <dl><dt>{t.makeType}</dt><dd>{types(schema)}{schema.items && t.of(types(schema.items))}
+            {schema.properties && <ul>{Object.entries(schema.properties).map(([key, part]) => <li key={key}><b>{key}</b>{t.colon}{types(part)}{part.items && t.of(types(part.items))}
+                {!schema.required?.includes(key) && t.optional}</li>)}</ul>}
+            {shown.unreadable > 0 && <p>{t.leftOut(shown.unreadable)}</p>}</dd>
+            <dt>{t.makeBlock}</dt><dd><code>{t.block(name, JSON.stringify(schema))}</code></dd>
+            <dt>{t.makePlace}</dt><dd>{maker.sprite === undefined ? t.onStage : t.onSprite(maker.sprite)}</dd></dl>
+        {maker.addsExtension && <p>{t.addsExtension}</p>}
+        <p>{t.notInScratch}</p>
+        <div className="actions"><button type="button" className="main" disabled={maker.busy} onClick={() => maker.make(schema)}>{maker.busy ? t.making : t.make}</button>
+            <button type="button" disabled={maker.busy} onClick={() => setShown(null)}>{t.cancel}</button></div>
+    </div>;
+}
+
 export function ListEditor(props: ListEditorProps) {
     const {items, storage, onSplice} = props;
     const t = labels(props.japanese ?? true);
@@ -389,7 +433,8 @@ export function ListEditor(props: ListEditorProps) {
     const decoded = React.useMemo(() => rows.map(row => row.item), [rows]);
     const kind = React.useMemo(() => decoded.length ? m.inferKind(decoded) : m.schemaKind(props.schema), [decoded, props.schema]);
     const keys = React.useMemo(() => m.columnKeys(decoded, kind, props.schema), [decoded, kind, props.schema]);
-    const inferred = React.useMemo(() => m.inferSchema(decoded.flatMap(item => item.ok ? [item.value] : [])), [decoded]);
+    const readable = React.useMemo(() => decoded.flatMap(item => item.ok ? [item.value] : []), [decoded]);
+    const inferred = React.useMemo(() => m.inferSchema(readable), [readable]);
     const schema = props.schema ?? inferred;
     const [view, setView] = React.useState<'table' | 'tree'>(kind === 'nested' ? 'tree' : 'table');
     const [selected, setSelected] = React.useState(0);
@@ -453,8 +498,8 @@ export function ListEditor(props: ListEditorProps) {
         {at >= 0 && <div className="raw"><b>{t.raw}</b><code>{typeof raw === 'string' ? raw || t.emptyRaw : JSON.stringify(raw)}</code></div>}
         <details className="schema"><summary>{t.schema}{props.declaration ? /^\s*\{/.test(props.declaration.text) ? t.declared : props.declaration.text :
             props.schema ? t.declared : t.undeclared}{props.declaration?.problem && <span className="error" role="status">{t.unread(props.declaration.problem)}</span>}</summary>
-            {props.onDeclare && <><p>{props.schema ? t.declaredHelp : t.undeclaredHelp}</p>
-                <button type="button" onClick={() => props.onDeclare!(props.schema ? undefined : inferred)}>{props.schema ? t.undeclare : t.declare}</button></>}
-            <pre>{JSON.stringify(schema, null, 2)}</pre></details>
+            {props.maker && !props.schema && !props.declaration ?
+                <Declare name={props.name} maker={props.maker} guess={inferred} readable={readable.length} unreadable={decoded.length - readable.length} /> :
+                <>{props.schema && <p>{t.declaredHelp}</p>}<pre>{JSON.stringify(schema, null, 2)}</pre></>}</details>
     </section></Text.Provider>;
 }

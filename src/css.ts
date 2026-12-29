@@ -37,5 +37,7 @@ export const css = `.tw-variable-table{color-scheme:var(--color-scheme,light);--
 .tw-variable-table .picked{display:flex;align-items:center;gap:4px;margin-inline-start:auto;font-size:14px}
 .tw-variable-table .raw{display:flex;gap:10px;padding:6px 16px;background:var(--zone);border-top:1px solid var(--line);font-size:13px}.tw-variable-table .raw b{flex:none}.tw-variable-table code,.tw-variable-table pre{font:13px/1.5 ui-monospace,Menlo,monospace}.tw-variable-table .raw code{overflow-x:auto;white-space:nowrap}
 .tw-variable-table .schema{flex:none;max-height:45%;overflow:auto;padding:8px 16px;border-top:1px solid var(--line);font-size:14px}.tw-variable-table .schema summary{cursor:pointer;min-height:28px}.tw-variable-table .schema p{margin:4px 0 8px}.tw-variable-table .schema pre{overflow-x:auto}
+.tw-variable-table .schema:has(.make){max-height:70%}.tw-variable-table .make{padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--zone)}.tw-variable-table .make dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:0 0 8px}.tw-variable-table .make dt{color:var(--soft)}.tw-variable-table .make :is(dd,ul){margin:0}.tw-variable-table .make ul{padding-inline-start:20px}.tw-variable-table .make code{overflow-wrap:anywhere}
+.tw-variable-table .actions{display:flex;flex-wrap:wrap;gap:8px}.tw-variable-table .main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .tw-variable-table :is(code,pre){font:13px/1.5 ui-monospace,Menlo,monospace}
 `;
