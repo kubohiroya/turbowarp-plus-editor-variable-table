@@ -15,6 +15,19 @@ export interface DeclarationMaker {
     readonly busy: boolean;
     make(schema: Schema): void;
 }
+export interface StorageSwitcher {
+    /** What the project says. Undefined when it says nothing. */
+    readonly said?: Storage['id'];
+    /** The sprite whose code gets the block. Undefined for the stage. */
+    readonly sprite?: string;
+    /** Whether that code already has a block that says how the list is held. */
+    readonly hasBlock: boolean;
+    readonly addsExtension: boolean;
+    readonly busy: boolean;
+    switchTo(to: Storage['id'], done: () => void): void;
+}
+/** JSON text is what a project without the block means, so no block is made to say it. */
+export const needsBlock = (said: Storage['id'] | undefined, to: Storage['id']) => said !== to && !(said === undefined && to === 'json-text');
 export interface ListEditorProps {
     name: string;
     items: readonly ListItem[];
@@ -25,6 +38,8 @@ export interface ListEditorProps {
     declaration?: {readonly text: string; readonly problem?: string};
     /** Declares the type guessed from the items. Without it the type is only shown. */
     maker?: DeclarationMaker;
+    /** Changes how the list holds objects and arrays. Without it that is not shown. */
+    switcher?: StorageSwitcher;
     /** Apply a change to the list as it is now. False when the items it replaces are no longer there. */
     onSplice(splice: Splice): boolean;
     onUndo?(): void;
@@ -420,6 +435,45 @@ function Declare({name, maker, guess, readable, unreadable}: {name: string; make
     </div>;
 }
 
+/** How the list holds its items, and the way to change that. What changes is shown before it is done. */
+function Holding({name, items, switcher}: {name: string; items: readonly ListItem[]; switcher: StorageSwitcher}) {
+    const t = useText();
+    const [isOpen, setIsOpen] = React.useState(false);
+    const [to, setTo] = React.useState<Storage['id'] | null>(null);
+    const panel = React.useRef<HTMLDivElement>(null);
+    React.useLayoutEffect(() => { if (to) panel.current?.focus(); }, [to]);
+    const {said, busy} = switcher;
+    const values = React.useMemo(() => items.some(m.isContainer), [items]);
+    // Reading every item is only needed for what the open part shows.
+    const plans = React.useMemo(() => isOpen ? {'json-text': m.switchTo(items, 'json-text'), native: m.switchTo(items, 'native')} : undefined, [items, isOpen]);
+    const mixed = React.useMemo(() => !said && values && items.some(m.holdsJsonText), [said, values, items]);
+    const now = said ?? (values ? 'native' : 'json-text');
+    const plan = to && plans?.[to];
+    const block = to && needsBlock(said, to);
+    const example = plan && items.findIndex((item, index) => item !== plan.items[index]);
+    const short = (item: ListItem) => { const text = typeof item === 'string' ? item : JSON.stringify(item); return text.length > 60 ? text.slice(0, 60) + '…' : text; };
+    return <details className="schema" onToggle={event => { setIsOpen(event.currentTarget.open); if (!event.currentTarget.open) setTo(null); }}>
+        <summary>{t.holding}{mixed ? t.bothWays : t.ways[now]}{!said && t.notSaid}</summary>
+        {plans && (!to || !plan ? <><p>{t.aboutWays[now]}</p><div className="actions">
+            {(['native', 'json-text'] as const).filter(way => needsBlock(said, way) || plans[way].changed).map(way =>
+                <button type="button" key={way} onClick={() => setTo(way)}>{way === said ? t.joinTexts : t.switchTo[way]}</button>)}</div></> :
+            <div className="make" role="group" aria-label={t.switchTitle[to]} tabIndex={-1} ref={panel}
+                onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.preventDefault(); setTo(null); } }}>
+                <p><b>{t.switchTitle[to]}</b></p>
+                <dl><dt>{t.changing}</dt><dd>{t.howMany(plan.changed, items.length)}
+                    {plan.changed > 0 && <div>{t.nth(example! + 1)}{t.colon}{to === 'native' ? t.asText : t.asItself} → {to === 'native' ? t.asItself : t.asText} <code>{short(items[example!])}</code></div>}
+                    {plan.unread > 0 && <div>{t.staysUnread(plan.unread)}</div>}
+                    {said === 'native' && plan.alike > 0 && <div>{t.readsAlike(plan.alike)}</div>}</dd>
+                    <dt>{t.theBlock}</dt><dd>{block ? <><code>{t.holdBlock(name, t.wayInBlock[to])}</code>{switcher.hasBlock && <div>{t.changesBlock}</div>}</> : t.noBlock}</dd>
+                    {block && !switcher.hasBlock && <><dt>{t.makePlace}</dt><dd>{switcher.sprite === undefined ? t.onStage : t.onSprite(switcher.sprite)}</dd></>}</dl>
+                {to === 'native' && <p>{t.blocksAdd}</p>}
+                {block && !switcher.hasBlock && <>{switcher.addsExtension && <p>{t.addsExtension}</p>}<p>{t.notInScratch}</p></>}
+                <div className="actions"><button type="button" className="main" disabled={busy} onClick={() => switcher.switchTo(to, () => setTo(null))}>{busy ? t.switching : t.doSwitch}</button>
+                    <button type="button" disabled={busy} onClick={() => setTo(null)}>{t.cancel}</button></div>
+            </div>)}
+    </details>;
+}
+
 export function ListEditor(props: ListEditorProps) {
     const {items, storage, onSplice} = props;
     const t = labels(props.japanese ?? true);
@@ -496,6 +550,7 @@ export function ListEditor(props: ListEditorProps) {
                 <button type="button" aria-label={t.removeItem(at + 1)} onClick={() => { if (editing.commit()) onSplice({index: at, removed: [raw], inserted: []}); }}>{t.remove}</button></span>}
         </div>
         {at >= 0 && <div className="raw"><b>{t.raw}{m.isContainer(raw) && t.asValue}</b><code>{typeof raw === 'string' ? raw || t.emptyRaw : JSON.stringify(raw)}</code></div>}
+        {props.switcher && <Holding name={props.name} items={items} switcher={props.switcher} />}
         <details className="schema"><summary>{t.schema}{props.declaration ? /^\s*\{/.test(props.declaration.text) ? t.declared : props.declaration.text :
             props.schema ? t.declared : t.undeclared}{props.declaration?.problem && <span className="error" role="status">{t.unread(props.declaration.problem)}</span>}</summary>
             {props.maker && !props.schema && !props.declaration ?

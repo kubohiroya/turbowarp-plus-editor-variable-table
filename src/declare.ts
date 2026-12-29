@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-/** Makes the block that declares what the items of a list hold, and takes it away again. */
+/** Makes the blocks that say what the items of a list are and how the list holds them, and takes them away again. */
 
-/** The extension with the declaring block, and that block as projects save it. */
+/** The extension with these blocks. */
 export const namedValues = 'kubohiroyanamedvalues';
-const opcode = `${namedValues}_declareList`;
+/** A block names the list and says one thing about it: the schema of an item as JSON text, or how items are held. */
+export type Kind = 'type' | 'storage';
+const opcodes: Record<Kind, string> = {type: `${namedValues}_declareList`, storage: `${namedValues}_holdList`};
 
 interface Input {name: string; block: string | null; shadow: string | null}
 interface Field {name: string; value: unknown; id?: string | null; variableType?: string}
@@ -15,11 +17,12 @@ export interface DeclaringTarget {
     id: string;
     isStage?: boolean;
     sprite?: {name: string};
-    blocks?: {_blocks: Record<string, Block | undefined>; deleteBlock(id: string): void};
+    blocks?: {_blocks: Record<string, Block | undefined>; deleteBlock(id: string): void;
+        changeBlock?(change: {id: string; element: 'field'; name: string; value: string}): void};
     comments?: Record<string, {blockId?: string | null; x: number; y: number}>;
 }
 export interface DeclaringVM {
-    runtime: {getTargetById(id: string): DeclaringTarget | undefined};
+    runtime: {getTargetById(id: string): DeclaringTarget | undefined; emitProjectChanged?(): void};
     extensionManager?: {isExtensionLoaded(id: string): boolean};
     editingTarget?: {id: string} | null;
     /** Loads the extensions that the blocks need, then adds the blocks under new ids. */
@@ -32,7 +35,8 @@ export interface Declaring {
     vm: DeclaringVM;
     targetId: string;
     list: {id: string; name: string};
-    /** The schema as JSON text. */
+    kind: Kind;
+    /** What the block says. */
     text: string;
     /** Where the extension is found. Read only while it is not loaded. */
     catalog?: ExtensionCatalog;
@@ -43,12 +47,13 @@ export type Failure = {failed: 'gone' | 'exists' | 'extension' | 'unread'; reaso
 
 const connected = (blocks: Record<string, Block | undefined>, block: Block, input: string) => blocks[block.inputs[input]?.block ?? ''];
 /** The blocks that declare this list in one sprite or the stage. */
-function declarations(target: DeclaringTarget | undefined, listId: string): Block[] {
+function declarations(target: DeclaringTarget | undefined, listId: string, kind: Kind): Block[] {
     const blocks = target?.blocks?._blocks ?? {};
     return Object.values(blocks).filter((block): block is Block =>
-        block?.opcode === opcode && connected(blocks, block, 'LIST')?.fields.LIST?.id === listId);
+        block?.opcode === opcodes[kind] && connected(blocks, block, 'LIST')?.fields.LIST?.id === listId);
 }
-const schemaText = (target: DeclaringTarget, block: Block) => connected(target.blocks!._blocks, block, 'SCHEMA')?.fields.TEXT?.value;
+const said = (target: DeclaringTarget, block: Block, kind: Kind) =>
+    kind === 'storage' ? block.fields.STORAGE?.value : connected(target.blocks!._blocks, block, 'SCHEMA')?.fields.TEXT?.value;
 
 /** Above every script and comment, where nothing is covered: scripts grow downwards. */
 export function placeFor({blocks, comments = {}}: DeclaringTarget): {x: number; y: number} {
@@ -58,15 +63,16 @@ export function placeFor({blocks, comments = {}}: DeclaringTarget): {x: number; 
     return {x: Math.min(...taken.map(({x}) => x)), y: Math.min(...taken.map(({y}) => y)) - 120};
 }
 
-function blocksFor(target: DeclaringTarget, {list, text}: Declaring): Block[] {
+function blocksFor(target: DeclaringTarget, {list, kind, text}: Declaring): Block[] {
     const typed = (id: string, value: string): Block => ({id, opcode: 'text', topLevel: false, shadow: true, parent: 'declare', next: null,
         inputs: {}, fields: {TEXT: {name: 'TEXT', value}}});
     return [
-        {id: 'declare', opcode, topLevel: true, shadow: false, parent: null, next: null, fields: {}, ...placeFor(target),
-            inputs: {LIST: {name: 'LIST', block: 'list', shadow: 'under'}, SCHEMA: {name: 'SCHEMA', block: 'schema', shadow: 'schema'}}},
+        {id: 'declare', opcode: opcodes[kind], topLevel: true, shadow: false, parent: null, next: null, ...placeFor(target),
+            fields: kind === 'storage' ? {STORAGE: {name: 'STORAGE', value: text}} : {},
+            inputs: {LIST: {name: 'LIST', block: 'list', shadow: 'under'}, ...kind === 'type' && {SCHEMA: {name: 'SCHEMA', block: 'schema', shadow: 'schema'}}}},
         {id: 'list', opcode: 'data_listcontents', topLevel: false, shadow: false, parent: 'declare', next: null, inputs: {},
             fields: {LIST: {name: 'LIST', id: list.id, value: list.name, variableType: 'list'}}},
-        typed('under', ''), typed('schema', text)
+        typed('under', ''), ...kind === 'type' ? [typed('schema', text)] : []
     ];
 }
 const catalogTimeout = 15_000;
@@ -80,10 +86,10 @@ const show = (vm: DeclaringVM, targetId: string) => { if (vm.editingTarget?.id =
 
 /** Add the block to the sprite or stage that has the list. Nothing is left behind when it fails. */
 export async function makeDeclaration(request: Declaring): Promise<Failure | undefined> {
-    const {vm, targetId, list, text} = request;
+    const {vm, targetId, list, kind, text} = request;
     const target = vm.runtime.getTargetById(targetId);
     if (!target?.blocks || !vm.shareBlocksToTarget) return {failed: 'gone'};
-    if (declarations(target, list.id).length) return {failed: 'exists'};
+    if (declarations(target, list.id, kind).length) return {failed: 'exists'};
     const extensionURLs: Record<string, string> = {};
     try {
         if (!vm.extensionManager?.isExtensionLoaded(namedValues)) {
@@ -97,7 +103,7 @@ export async function makeDeclaration(request: Declaring): Promise<Failure | und
     }
     if (vm.runtime.getTargetById(targetId) !== target) return {failed: 'gone'};
     const read = request.isRead();
-    if (!read) for (const block of declarations(target, list.id)) if (schemaText(target, block) === text) target.blocks.deleteBlock(block.id);
+    if (!read) for (const block of declarations(target, list.id, kind)) if (said(target, block, kind) === text) target.blocks.deleteBlock(block.id);
     show(vm, targetId);
     return read ? undefined : {failed: 'unread'};
 }
@@ -106,13 +112,47 @@ export async function makeDeclaration(request: Declaring): Promise<Failure | und
  * Take the block away. Only as it was made: a block that now says something else, or has others attached, stays.
  * One that is already gone needs nothing.
  */
-export function removeDeclaration({vm, targetId, list, text}: Pick<Declaring, 'vm' | 'targetId' | 'list' | 'text'>): boolean {
+export function removeDeclaration({vm, targetId, list, kind, text}: Pick<Declaring, 'vm' | 'targetId' | 'list' | 'kind' | 'text'>): boolean {
     const target = vm.runtime.getTargetById(targetId);
-    const found = declarations(target, list.id);
+    const found = declarations(target, list.id, kind);
     if (!target || !found.length) return true;
-    const own = found.find(block => schemaText(target, block) === text && block.topLevel && !block.next);
+    const own = found.find(block => said(target, block, kind) === text && block.topLevel && !block.next);
     if (!own) return false;
     target.blocks!.deleteBlock(own.id);
     show(vm, targetId);
+    return true;
+}
+
+type Place = Pick<Declaring, 'vm' | 'targetId' | 'list'>;
+/** Whether the sprite or stage with the list has a block that says how the list is held. */
+export const saysStorage = ({vm, targetId, list}: Place) => declarations(vm.runtime.getTargetById(targetId), list.id, 'storage').length > 0;
+
+/** What was done to say how a list is held, to take back: a block was made, or the ones there said something else. */
+export type Said = {made: true} | {made?: false; before: {id: string; value: string}[]};
+function setStorage({vm, targetId}: Place, changes: {id: string; value: string}[]) {
+    const {blocks} = vm.runtime.getTargetById(targetId)!;
+    for (const {id, value} of changes) blocks!.changeBlock!({id, element: 'field', name: 'STORAGE', value});
+    vm.runtime.emitProjectChanged?.();
+    show(vm, targetId);
+}
+/** Say it with the blocks that are there, or with a new one. Nothing is left changed when it fails. */
+export async function sayStorage(request: Omit<Declaring, 'kind'>): Promise<Failure | Said> {
+    const target = request.vm.runtime.getTargetById(request.targetId);
+    const found = declarations(target, request.list.id, 'storage');
+    if (!found.length) return await makeDeclaration({...request, kind: 'storage'}) ?? {made: true};
+    if (!target!.blocks!.changeBlock) return {failed: 'gone'};
+    const before = found.map(({id, fields}) => ({id, value: String(fields.STORAGE?.value ?? '')}));
+    setStorage(request, before.map(({id}) => ({id, value: request.text})));
+    if (request.isRead()) return {before};
+    setStorage(request, before);
+    return {failed: 'unread'};
+}
+/** Only while the blocks still say what was said here. */
+export function unsayStorage(request: Place & {text: string}, done: Said): boolean {
+    if (done.made) return removeDeclaration({...request, kind: 'storage'});
+    const target = request.vm.runtime.getTargetById(request.targetId);
+    const now = declarations(target, request.list.id, 'storage');
+    if (done.before.some(({id}) => now.find(block => block.id === id)?.fields.STORAGE?.value !== request.text)) return false;
+    setStorage(request, done.before);
     return true;
 }

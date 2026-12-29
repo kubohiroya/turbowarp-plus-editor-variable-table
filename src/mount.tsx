@@ -3,11 +3,11 @@
 import * as React from 'react';
 import {render, unmountComponentAtNode} from 'react-dom';
 import {css} from './css.ts';
-import {makeDeclaration, namedValues, removeDeclaration, type DeclaringTarget, type DeclaringVM, type ExtensionCatalog} from './declare.ts';
+import {makeDeclaration, namedValues, removeDeclaration, sayStorage, saysStorage, unsayStorage, type Said, type DeclaringTarget, type DeclaringVM, type ExtensionCatalog} from './declare.ts';
 import {labels} from './labels.ts';
-import {ListEditor} from './list-editor.tsx';
+import {ListEditor, needsBlock} from './list-editor.tsx';
 import {readSchema} from './read-schema.ts';
-import {applySplice, guessStorage, invert, jsonText, native, type ListItem, type Schema, type Splice, type Storage} from './model.ts';
+import {applySplice, guessStorage, invert, jsonText, native, spliceBetween, switchTo, type ListItem, type Schema, type Splice, type Storage} from './model.ts';
 
 interface Variable {id: string; name: string; type: string; value: unknown; _monitorUpToDate?: boolean}
 export interface VariableTableVM extends Omit<DeclaringVM, 'runtime'> {
@@ -81,8 +81,10 @@ function readStorage({vm, targetId, variableId}: VariableTableOptions): Storage 
 /** The most items a Scratch list takes. */
 export const maxItems = 200_000;
 const maxHistory = 100;
-/** One step of the history: a change of the items, or a declaration that was made, as JSON text. */
-type Step = Splice | {declared: string};
+/** Another way to hold the list: what was said, unless the project already meant it, and the items that changed. */
+interface Switched {to: Storage['id']; said?: Said; items?: Splice}
+/** One step of the history: a change of the items, a declaration that was made, as JSON text, or a switch. */
+type Step = Splice | {declared: string} | {switched: Switched};
 
 function Connected({options, refreshed}: {options: VariableTableOptions; refreshed(listener: () => void): void}) {
     const {vm, targetId, variableId} = options;
@@ -118,10 +120,10 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
     const storage = React.useMemo(() => variable.storage ?? guessStorage(variable.items), [variable.storage, variable.items]);
     const shownDeclaration = React.useMemo(() => declaration && {text: declaration.text,
         problem: declaration.schema ? undefined : declaration.error ?? t.needsNamedFunctions}, [declaration, t]);
-    const splice = (change: Splice, failure: string) => {
+    const splice = (change: Splice, failure: string, same = storage.same) => {
         const current = read();
         if (!current) return false;
-        const items = applySplice(current.value as ListItem[], change, storage.same);
+        const items = applySplice(current.value as ListItem[], change, same);
         const full = items && items.length > maxItems && change.inserted.length > change.removed.length;
         if (!items || full) {
             setNotice(full ? t.full : failure);
@@ -139,7 +141,7 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         const list = read();
         if (!list || making) return;
         setMaking(true);
-        const failure = await makeDeclaration({vm, targetId, list, text, catalog: options.catalog, isRead: () => readDeclaration(options)?.text === text});
+        const failure = await makeDeclaration({vm, targetId, list, kind: 'type', text, catalog: options.catalog, isRead: () => readDeclaration(options)?.text === text});
         // The tab may have closed while the extension loaded.
         if (closed.current) return;
         setMaking(false);
@@ -147,13 +149,56 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         refresh();
         if (!failure) after();
     };
+    const switchStorage = async (to: Storage['id'], after: (done: Switched) => void) => {
+        const list = read();
+        if (!list || making) return;
+        let said: Said | undefined;
+        if (needsBlock(readStorage(options)?.id, to)) {
+            setMaking(true);
+            const result = await sayStorage({vm, targetId, list, text: to, catalog: options.catalog, isRead: () => readStorage(options)?.id === to});
+            if (closed.current) return;
+            setMaking(false);
+            if ('failed' in result) {
+                refresh();
+                return setNotice(t.notSwitched[result.failed] + (result.reason ? `（${result.reason}）` : ''));
+            }
+            said = result;
+        }
+        // The project may have changed the items while the extension loaded.
+        const before = [...read()?.value as ListItem[] ?? []];
+        const items = spliceBetween(before, switchTo(before, to).items);
+        if (items && !splice(items, t.notApplied, native.same)) {
+            if (said) unsayStorage({vm, targetId, list, text: to}, said);
+            return refresh();
+        }
+        setNotice('');
+        refresh();
+        after({to, said, items});
+    };
+    const switchBack = ({to, said, items}: Switched) => {
+        // The items first: they only go back while they are as they were left.
+        if (items && !splice(invert(items), t.notUndone, native.same)) return false;
+        if (said && !unsayStorage({vm, targetId, list: {id: variableId, name: variable.name}, text: to}, said)) {
+            if (items) splice(items, t.notUndone, native.same);
+            setNotice(t.storageChanged);
+            return false;
+        }
+        setNotice('');
+        refresh();
+        return true;
+    };
     const step = (from: 'done' | 'undone') => () => {
         const change = history[from][history[from].length - 1];
         const finish = () => setHistory(({done, undone}) => from === 'done' ? {done: done.slice(0, -1), undone: [...undone, change]} :
             {done: [...done, change], undone: undone.slice(0, -1)});
+        if ('switched' in change) {
+            const {switched} = change;
+            if (from === 'done') return void (switchBack(switched) && finish());
+            return void switchStorage(switched.to, done => setHistory(({done: steps, undone}) => ({done: [...steps, {switched: done}], undone: undone.slice(0, -1)})));
+        }
         if ('declared' in change) {
             if (from === 'undone') return void declare(change.declared, finish);
-            if (!removeDeclaration({vm, targetId, list: {id: variableId, name: variable.name}, text: change.declared})) return setNotice(t.declarationChanged);
+            if (!removeDeclaration({vm, targetId, list: {id: variableId, name: variable.name}, kind: 'type', text: change.declared})) return setNotice(t.declarationChanged);
             setNotice('');
             refresh();
             return finish();
@@ -161,15 +206,18 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         if (splice(from === 'done' ? invert(change) : change, t.notUndone)) finish();
     };
     const target = vm.runtime.getTargetById(targetId);
-    const maker = declaration || !vm.shareBlocksToTarget || !target?.blocks ? undefined : {
-        busy: making, sprite: target.isStage ? undefined : target.sprite?.name ?? '',
-        addsExtension: !vm.extensionManager?.isExtensionLoaded(namedValues),
+    const place = vm.shareBlocksToTarget && target?.blocks && {busy: making, sprite: target.isStage ? undefined : target.sprite?.name ?? '',
+        addsExtension: !vm.extensionManager?.isExtensionLoaded(namedValues)};
+    const switcher = !place || options.storage ? undefined : {...place, said: variable.storage?.id,
+        hasBlock: saysStorage({vm, targetId, list: {id: variableId, name: variable.name}}),
+        switchTo: (to: Storage['id'], done: () => void) => void switchStorage(to, switched => { record({switched}); done(); })};
+    const maker = declaration || !place ? undefined : {...place,
         make: (schema: Schema) => { const text = JSON.stringify(schema); void declare(text, () => record({declared: text})); }
     };
     return <>
         {notice && <div className="tw-variable-table tw-variable-table--notice"><p className="notice" role="status">{notice}</p></div>}
         <ListEditor name={variable.name} items={variable.items} storage={storage} japanese={variable.japanese}
-            schema={declaration?.schema as Schema | undefined} declaration={shownDeclaration} maker={maker}
+            schema={declaration?.schema as Schema | undefined} declaration={shownDeclaration} maker={maker} switcher={switcher}
             onSplice={change => {
                 const ok = splice(change, t.notApplied);
                 if (ok) record(change);

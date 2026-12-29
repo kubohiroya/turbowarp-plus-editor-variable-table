@@ -25,9 +25,10 @@ window.hold = (id, storage) => { vm.runtime.ext_holding = {getListStorage: (targ
 window.show = id => { window.mounted?.dispose(); document.querySelector('#host').replaceChildren();
     window.mounted = mountVariableTable(document.querySelector('#host'), {vm, targetId: 'cat', variableId: id, getLocale: () => window.locale, catalog: {read: async () => ({catalog: {extensions: [{id: 'kubohiroyanamedvalues', url: 'https://example.com/kubohiroyanamedvalues.js'}]}})}, onGone: () => window.gone++}); };
 // A sprite with code, and an extension that reads the declaring block once it is loaded.
-window.code = ({loaded = true, fail} = {}) => {
+window.code = ({loaded = true, fail, old} = {}) => {
     const blocks = {};
-    Object.assign(targets.cat, {id: 'cat', sprite: {name: 'ネコ'}, blocks: {_blocks: blocks, deleteBlock(id) { delete blocks[id]; }}});
+    Object.assign(targets.cat, {id: 'cat', sprite: {name: 'ネコ'}, blocks: {_blocks: blocks, deleteBlock(id) { delete blocks[id]; },
+        changeBlock({id, name, value}) { blocks[id].fields[name].value = value; }}});
     const id = 'kubohiroyanamedvalues';
     vm.extensionManager = {isExtensionLoaded: () => loaded};
     vm.shareBlocksToTarget = async (given) => {
@@ -38,7 +39,8 @@ window.code = ({loaded = true, fail} = {}) => {
         vm.runtime.ext_values = {getListDeclaration: (target, list) => {
             const made = Object.values(blocks).find(item => item.opcode === id + '_declareList' && blocks[item.inputs.LIST.block]?.fields.LIST.id === list);
             return made && {text: blocks[made.inputs.SCHEMA.block].fields.TEXT.value};
-        }};
+        }, getListStorage: old ? undefined : (target, list) => Object.values(blocks)
+            .find(item => item.opcode === id + '_holdList' && blocks[item.inputs.LIST.block]?.fields.LIST.id === list)?.fields.STORAGE.value};
         for (const item of given.blocks) blocks[item.id] = item;
     };
     window.blocks = blocks;
@@ -143,7 +145,7 @@ for (const react of ['react', 'react-16'] as const) {
         assert.equal(await cell(page, 0, 2).getAttribute('title'), 'この中に、宣言と合わない値があります');
         assert.equal(await cell(page, 1, 1).getAttribute('aria-invalid'), null);
         assert.equal(await cell(page, 2, 1).getAttribute('title'), '宣言した型と合いません（null）');
-        assert.match(await page.locator('.schema summary').innerText(), /型の宣言：Player$/);
+        assert.match(await page.locator('.schema summary', {hasText: '型の宣言'}).innerText(), /型の宣言：Player$/);
         await cell(page, 1, 1).click();
         await type(page, '99');
         assert.equal(await cell(page, 1, 1).getAttribute('aria-invalid'), 'true');
@@ -234,7 +236,7 @@ for (const react of ['react', 'react-16'] as const) {
         assert.deepEqual(await value(page, 'roster'), ['{"name":"","score":0}']);
         await declare(page, 'roster', {text: 'Gone', error: 'unknown schema'});
         await page.locator('.schema .error', {hasText: 'unknown schema'}).waitFor();
-        assert.match(await page.locator('.schema summary').innerText(), /型の宣言：Gone/);
+        assert.match(await page.locator('.schema summary', {hasText: '型の宣言'}).innerText(), /型の宣言：Gone/);
         await declare(page, 'roster', {text: 'Player'});
         await page.locator('.schema .error', {hasText: 'Named Functions'}).waitFor();
         await declare(page, 'roster', undefined);
@@ -283,7 +285,7 @@ for (const react of ['react', 'react-16'] as const) {
     run('a declaration is made from the guessed type after its content is shown, and undone', async page => {
         await page.evaluate(() => (window as any).code({loaded: false}));
         await show(page, 'scores');
-        await page.locator('.schema summary').click();
+        await page.locator('.schema summary', {hasText: '型の宣言'}).click();
         await page.getByRole('button', {name: '推定した型で宣言する…'}).click();
         const panel = page.getByRole('group', {name: '次の宣言を作ります'});
         const text = await panel.innerText();
@@ -314,7 +316,7 @@ for (const react of ['react', 'react-16'] as const) {
     run('a declaration that cannot be made says why, and an empty list has none to offer', async page => {
         await page.evaluate(() => (window as any).code({fail: 'denied'}));
         await show(page, 'mixed');
-        await page.locator('.schema summary').click();
+        await page.locator('.schema summary', {hasText: '型の宣言'}).click();
         await page.getByRole('button', {name: '推定した型で宣言する…'}).click();
         await page.getByText('読めない2項目は、推定に使っていません。').waitFor();
         await page.getByRole('button', {name: '宣言を作る'}).click();
@@ -322,8 +324,92 @@ for (const react of ['react', 'react-16'] as const) {
         assert.ok(await page.getByRole('button', {name: '宣言を作る'}).isEnabled());
         assert.ok(await page.getByRole('button', {name: '元に戻す'}).isDisabled());
         await show(page, 'roster');
-        await page.locator('.schema summary').click();
+        await page.locator('.schema summary', {hasText: '型の宣言'}).click();
         assert.ok(await page.getByRole('button', {name: '推定した型で宣言する…'}).isDisabled());
+    });
+    run('switching to values shows what changes, adds the block, and is undone in one step', async page => {
+        await page.evaluate(() => (window as any).code({loaded: false}));
+        await show(page, 'mixed');
+        const before = await value(page, 'mixed');
+        const holding = page.locator('.schema', {hasText: '項目の持ち方'});
+        const says = (text: string) => holding.locator('summary', {hasText: text}).waitFor();
+        await says('JSONの文字列（指定なし）');
+        await holding.locator('summary').click();
+        await page.getByRole('button', {name: '値のままに切り替える…'}).click();
+        const text = await page.getByRole('group', {name: '値のままに切り替えます'}).innerText();
+        for (const part of ['4項目のうち1項目', '1番目：文字 → 値 {"a":1}', '読めない2項目は、文字のまま残します', 'mixed の項目を 値のまま 持つ',
+            'スプライト「ネコ」のコードの一番上', '「JSON [ ] の値」', 'Named-Values」も作品に加えます', 'Scratchでは開けません']) assert.ok(text.includes(part), part + ' / ' + text);
+        assert.deepEqual(await value(page, 'mixed'), before);
+        if (process.env.SCREENSHOT) await page.screenshot({path: process.env.SCREENSHOT.replace('.png', '-switch.png')});
+        await page.getByRole('button', {name: '切り替える', exact: true}).click();
+        await holding.locator('summary', {hasText: /値のまま$/}).waitFor();
+        assert.deepEqual(await value(page, 'mixed'), [{a: 1}, ...before.slice(1)]);
+        assert.ok(await page.getByRole('button', {name: 'JSONの文字列に切り替える…'}).isVisible());
+        await page.getByRole('button', {name: '元に戻す'}).click();
+        await says('指定なし');
+        assert.deepEqual([await value(page, 'mixed'), await page.evaluate(() => Object.values((window as any).blocks).filter((item: any) => item.topLevel).length)], [before, 0]);
+        await page.getByRole('button', {name: 'やり直す'}).click();
+        await holding.locator('summary', {hasText: /値のまま$/}).waitFor();
+        assert.deepEqual((await value(page, 'mixed'))[0], {a: 1});
+        // The block that is there changes.
+        await page.getByRole('button', {name: 'JSONの文字列に切り替える…'}).click();
+        await page.getByText('今あるブロックの選択を変えます').waitFor();
+        await page.getByRole('button', {name: '切り替える', exact: true}).click();
+        await holding.locator('summary', {hasText: /JSONの文字列$/}).waitFor();
+        assert.deepEqual(await value(page, 'mixed'), before);
+        await page.getByRole('button', {name: '元に戻す'}).click();
+        await holding.locator('summary', {hasText: /値のまま$/}).waitFor();
+        assert.deepEqual((await value(page, 'mixed'))[0], {a: 1});
+    });
+    run('a list without a block becomes JSON text without one, and text that is left becomes values', async page => {
+        await page.evaluate(() => (window as any).code());
+        await show(page, 'both');
+        const holding = page.locator('.schema', {hasText: '項目の持ち方'});
+        await holding.locator('summary', {hasText: '両方が混ざっている（指定なし）'}).click();
+        await page.getByRole('button', {name: 'JSONの文字列に切り替える…'}).click();
+        await page.getByText('ブロックは加えません').waitFor();
+        await page.getByRole('button', {name: '切り替える', exact: true}).click();
+        await holding.locator('summary', {hasText: 'JSONの文字列（指定なし）'}).waitFor();
+        assert.deepEqual([await value(page, 'both'), await page.evaluate(() => Object.keys((window as any).blocks).length)], [['{"a":1}', '{"a":2}'], 0]);
+        await page.getByRole('button', {name: '値のままに切り替える…'}).click();
+        await page.getByRole('button', {name: '切り替える', exact: true}).click();
+        await holding.locator('summary', {hasText: /値のまま$/}).waitFor();
+        await page.evaluate(() => (window as any).value('both').push('{"a":3}'));
+        await page.getByRole('button', {name: '残っているJSONの文字列を、値に変える…'}).click();
+        await page.getByText('3項目のうち1項目').waitFor();
+        await page.getByRole('button', {name: '切り替える', exact: true}).click();
+        await page.getByRole('button', {name: '残っているJSONの文字列を、値に変える…'}).waitFor({state: 'detached'});
+        assert.deepEqual(await value(page, 'both'), [{a: 1}, {a: 2}, {a: 3}]);
+    });
+    run('on a small screen the whole switch can be reached', async page => {
+        await page.setViewportSize({width: 390, height: 520});
+        await page.evaluate(() => { (window as any).code({loaded: false}); document.querySelector<HTMLElement>('#host')!.style.height = '520px'; });
+        await show(page, 'scores');
+        await page.locator('.schema summary', {hasText: '項目の持ち方'}).click();
+        await page.getByRole('button', {name: '値のままに切り替える…'}).click();
+        const button = page.getByRole('button', {name: '切り替える', exact: true});
+        await button.scrollIntoViewIfNeeded();
+        const box = (await button.boundingBox())!;
+        assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 520, JSON.stringify(box));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390));
+        if (process.env.SCREENSHOT) await page.screenshot({path: process.env.SCREENSHOT.replace('.png', '-small.png')});
+        await button.click();
+        await page.locator('.schema summary', {hasText: /値のまま$/}).waitFor();
+        await page.locator('.schema summary', {hasText: '型の宣言'}).click();
+        await page.getByRole('button', {name: '推定した型で宣言する…'}).click();
+    });
+    run('an extension that is too old or missing leaves the list as it was', async page => {
+        for (const [given, reason] of [[{old: true}, '0.4.0以降'], [{fail: 'denied'}, 'denied']] as const) {
+            await page.evaluate(options => (window as any).code(options), given);
+            await show(page, 'scores');
+            const before = await value(page, 'scores');
+            await page.locator('.schema summary', {hasText: '項目の持ち方'}).click();
+            await page.getByRole('button', {name: '値のままに切り替える…'}).click();
+            await page.getByRole('button', {name: '切り替える', exact: true}).click();
+            await page.locator('.notice', {hasText: reason}).waitFor();
+            assert.deepEqual(await value(page, 'scores'), before);
+            assert.ok(await page.getByRole('button', {name: '元に戻す'}).isDisabled());
+        }
     });
     run('a long list draws what is in sight, and a full list takes no more', async page => {
         await show(page, 'log');
