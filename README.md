@@ -53,7 +53,7 @@ table.dispose();
 For a list without a declaration, open "Declared type" below the table to declare the type guessed from the items. It shows the type, the block and its place, and changes nothing until "Make the declaration" is pressed.
 
 - The block goes to the top of the code of the sprite or stage that has the list. The schema is written in it as JSON, so Named Functions is not needed.
-- When the project does not have Named Values, it is loaded from the address that `extensionUrl(id)` gives. Without that option, add the extension to the project first.
+- When the project does not have Named Values, it is found in the `catalog` option, whose `read(signal)` gives `{catalog: {extensions: [{id, url}]}}`. Without that option, add the extension to the project first.
 - "Undo" removes the block, unless it was edited or is attached to other blocks.
 - When the block cannot be made, the reason is shown and no block is left.
 - Scratch cannot open a project with a declaration block. This is shown before it is made.
