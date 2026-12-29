@@ -124,7 +124,8 @@ function EditBox({editing, label, removable, after}: {editing: Editing; label: s
     const t = useText();
     const {edit, setEdit, commit} = editing;
     const box = React.useRef<HTMLDivElement>(null);
-    React.useEffect(() => {
+    // Before the next key can arrive: until then it would go to the cell and start the edit again.
+    React.useLayoutEffect(() => {
         const input = box.current?.querySelector<HTMLInputElement | HTMLSelectElement>('[data-value]') ?? box.current?.querySelector('select');
         input?.focus();
         if (input instanceof HTMLInputElement) input.select();
