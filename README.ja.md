@@ -42,6 +42,7 @@ table.dispose();
 
 - 宣言と合わない値に、表とツリーで印を付けます。値の代入は止めません。
 - 項目のないリストでも、宣言したプロパティを列に出します。新しい行は、必須のキーを空の値で作ります。
+- SchemaをJSONで直接書いた宣言は、Named Functions がなくても読みます。名前で指定した宣言には Named Functions が必要です。
 - Schema を読み取れないときは、理由を出し、中身から推定した型に戻します。
 - `enum` か `const` で値を挙げたセルは、メニューから選びます。必須でないキーは「キーなし」も選べます。今の値が選択肢になければ、選び直すまで書き換えません。「ほかの値を入力…」を選ぶと、今まで通り自由に入力できます。
 - 使うキーワードは `type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`minimum`、`maximum`、`minLength`、`maxLength`、`minItems`、`maxItems` です。

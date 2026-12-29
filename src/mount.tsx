@@ -5,6 +5,7 @@ import {render, unmountComponentAtNode} from 'react-dom';
 import {css} from './css.ts';
 import {labels} from './labels.ts';
 import {ListEditor} from './list-editor.tsx';
+import {readSchema} from './read-schema.ts';
 import {applySplice, invert, jsonText, type ListItem, type Schema, type Splice, type Storage} from './model.ts';
 
 interface Variable {id: string; name: string; type: string; value: unknown; _monitorUpToDate?: boolean}
@@ -35,12 +36,26 @@ export interface ListDeclaration {
 /** An extension that declares lists, such as Named Values. It is found on the runtime by this method. */
 interface DeclaringExtension {getListDeclaration(targetId: string, listId: string): ListDeclaration | undefined}
 
+/**
+ * The editor drops an extension that no block uses, so Named Functions is often absent where the schema is JSON. That
+ * is read here instead. Kept for each answer, since the same one comes back on every look.
+ */
+const readHere = new WeakMap<ListDeclaration, ListDeclaration>();
+function withSchema(found: ListDeclaration): ListDeclaration {
+    if (found.schema || found.error !== undefined) return found;
+    const known = readHere.get(found);
+    if (known) return known;
+    const read = {...found, ...readSchema(found.text) as Pick<ListDeclaration, 'schema' | 'error'> | undefined};
+    readHere.set(found, read);
+    return read;
+}
+
 function readDeclaration({vm, targetId, variableId}: VariableTableOptions): ListDeclaration | undefined {
     for (const [key, extension] of Object.entries(vm.runtime) as [string, Partial<DeclaringExtension> | null | undefined][]) {
         if (!key.startsWith('ext_') || typeof extension?.getListDeclaration !== 'function') continue;
         try {
             const found = extension.getListDeclaration(targetId, variableId);
-            if (found) return found;
+            if (found) return withSchema(found);
         } catch { /* An extension that fails leaves the list as it is without a declaration. */ }
     }
 }
