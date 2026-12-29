@@ -28,7 +28,7 @@ window.show = id => { window.mounted?.dispose(); document.querySelector('#host')
 window.code = ({loaded = true, fail, old} = {}) => {
     const blocks = {};
     Object.assign(targets.cat, {id: 'cat', sprite: {name: 'ネコ'}, blocks: {_blocks: blocks, deleteBlock(id) { delete blocks[id]; },
-        changeBlock({id, name, value}) { blocks[id].fields[name].value = value; }}});
+        blocklyListen(event) { if (event.type === 'delete') for (const id of event.ids) delete blocks[id]; else blocks[event.blockId].fields[event.name].value = event.newValue; }}});
     const id = 'kubohiroyanamedvalues';
     vm.extensionManager = {isExtensionLoaded: () => loaded};
     vm.shareBlocksToTarget = async (given) => {
