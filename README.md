@@ -24,10 +24,20 @@ One item of the list holds one object or array. Only a `Storage` knows how; the 
 Which one is used:
 
 1. The `storage` option
-2. `'json-text'` or `'native'` from `getListStorage(targetId, listId)` of an extension, found on `vm.runtime.ext_*`. No published extension has this method yet
+2. `'json-text'` or `'native'` from `getListStorage(targetId, listId)` of an extension, found on `vm.runtime.ext_*`. The block `hold the items of [LIST] as [STORAGE]` of [Named Values](https://github.com/kubohiroya/turbowarp-named-values) 0.4.0 or later does this
 3. Otherwise, how the items are held now. An edited item stays held as it was. A new item is held with `native` in a list that has values and no JSON text, and with `jsonText` in any other
 
 `native` writes values made with `holdValue(value)`: where a block of Scratch needs text, such a value is its JSON instead of `[object Object]`. That is not saved, so it has to be added again after a project loads. The value is frozen, because clones and other lists share it; replace it to change it. `convert(items, from, to)` converts either way.
+
+### Switching
+
+“Items are held as” below the table tells how the list holds its items, and switches to the other way. It shows how many items change, an example, what cannot be read and stays, and the block that is added or changed. Nothing changes before “Switch” is pressed.
+
+- A block for this in the sprite or stage that has the list is changed. Otherwise a new one is put at the top of its code. A list that says nothing needs no block to become JSON text.
+- JSON text that is left in a list of values can be turned into values together.
+- One undo puts back both the items and the block. If either was changed since, nothing is.
+- This needs Named Values 0.4.0 or later. How it is added, and what happens on failure, is the same as for a declaration below.
+- It is not shown when `storage` is given or `vm` has no `shareBlocksToTarget`.
 
 ## Usage
 
@@ -62,7 +72,7 @@ For a list without a declaration, open "Declared type" below the table to declar
 - When the project does not have Named Values, it is found in the `catalog` option, whose `read(signal)` gives `{catalog: {extensions: [{id, url}]}}`. Without that option, add the extension to the project first.
 - "Undo" removes the block, unless it was edited or is attached to other blocks.
 - When the block cannot be made, the reason is shown and no block is left.
-- Scratch cannot open a project with a declaration block. This is shown before it is made.
+- Scratch cannot open a project with a declaration block. The standard TurboWarp needs the code of the extension inside the project as `data:`. This is shown before it is made.
 
 Without `shareBlocksToTarget` on the `vm`, this is not offered.
 

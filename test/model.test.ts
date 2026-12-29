@@ -142,3 +142,14 @@ test('listed values make a menu that starts at the value there now', () => {
     assert.deepEqual(at('2', [], {type: 'number', enum: [1, 2]}), [[1, 2], 1]);
     assert.deepEqual(at('x', [], {type: 'number', enum: [1, 2]}), [['keep', 1, 2], 0]);
 });
+test('switching how items are held tells what changes, and goes back', () => {
+    const items = ['{"a":1}', {b: [2]}, 'x', 3, '{"bad":', '[12345678901234567890]', null, '[1, 2]'] as m.ListItem[];
+    const values = m.switchTo(items, 'native');
+    assert.deepEqual([values.items, values.changed, values.unread], [[{a: 1}, {b: [2]}, 'x', 3, '{"bad":', '[12345678901234567890]', null, [1, 2]], 2, 2]);
+    const texts = m.switchTo(items, 'json-text');
+    assert.deepEqual([texts.items, texts.changed, texts.alike], [['{"a":1}', '{"b":[2]}', 'x', 3, '{"bad":', '[12345678901234567890]', 'null', '[1, 2]'], 2, 2]);
+    const splice = m.spliceBetween(items, texts.items)!;
+    assert.deepEqual([splice.index, splice.removed.length], [1, 6]);
+    assert.deepEqual(m.applySplice(texts.items, m.invert(splice), m.native.same), items);
+    assert.equal(m.spliceBetween(items, items), undefined);
+});

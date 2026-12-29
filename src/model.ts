@@ -77,7 +77,8 @@ export const native: Storage = {
     same: (a, b) => a === b || (isContainer(a) && isContainer(b) && JSON.stringify(a) === JSON.stringify(b))
 };
 
-const holdsJsonText = (item: ListItem | undefined) => {
+/** Whether an item is an object or an array as JSON text. */
+export const holdsJsonText = (item: ListItem | undefined) => {
     if (typeof item !== 'string') return false;
     const read = jsonText.decode(item);
     return read.ok && isContainer(read.value);
@@ -99,6 +100,37 @@ export const convert = (items: readonly ListItem[], from: Storage, to: Storage) 
     const decoded = from.decode(item);
     return decoded.ok ? to.encode(decoded.value) : item;
 });
+
+/** What holding a list another way does to its items. */
+export interface Switch {
+    items: ListItem[];
+    /** How many items change. */
+    changed: number;
+    /** Text that starts as JSON but cannot be read, and stays. */
+    unread: number;
+    /** Text that is only text now, and would be read as an object or an array afterwards. */
+    alike: number;
+}
+export function switchTo(items: readonly ListItem[], to: Storage['id']): Switch {
+    const plan: Switch = {items: [...items], changed: 0, unread: 0, alike: 0};
+    items.forEach((item, index) => {
+        const text = holdsJsonText(item);
+        if (to === 'native' ? !text : item !== null && !isContainer(item)) {
+            if (text) plan.alike++;
+            else if (to === 'native' && !jsonText.decode(item).ok) plan.unread++;
+            return;
+        }
+        plan.items[index] = to === 'native' ? holdValue(JSON.parse(item as string) as Json) : JSON.stringify(item);
+        plan.changed++;
+    });
+    return plan;
+}
+/** The change from one list to another of the same length, from the first item that differs to the last. */
+export function spliceBetween(before: readonly ListItem[], after: readonly ListItem[]): Splice | undefined {
+    const differs = (item: ListItem, index: number) => item !== after[index];
+    const index = before.findIndex(differs), end = before.findLastIndex(differs) + 1;
+    return index < 0 ? undefined : {index, removed: before.slice(index, end), inserted: after.slice(index, end)};
+}
 
 /** How deep arrays go. A row of plain values is 1. */
 const depth = (value: Json): number => Array.isArray(value) ? 1 + Math.max(0, ...value.map(depth)) : 0;

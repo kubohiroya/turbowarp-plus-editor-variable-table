@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {makeDeclaration, namedValues, placeFor, removeDeclaration, type Block, type DeclaringTarget} from '../dist/declare.js';
+import {makeDeclaration, namedValues, placeFor, removeDeclaration, saysStorage, sayStorage, unsayStorage, type Block, type DeclaringTarget} from '../dist/declare.js';
 import {inferSchema} from '../dist/model.js';
 import {readSchema} from '../dist/read-schema.js';
 
@@ -12,7 +12,7 @@ function project({loaded = true, reads = true, load = async (_urls: Record<strin
     const target: DeclaringTarget = {id: 'cat', blocks: {_blocks, deleteBlock(id) {
         for (const input of Object.values(_blocks[id]?.inputs ?? {})) { delete _blocks[input!.block!]; delete _blocks[input!.shadow!]; }
         delete _blocks[id];
-    }}, comments: {}};
+    }, changeBlock({id, name, value}) { _blocks[id]!.fields[name]!.value = value; }}, comments: {}};
     const targets: Record<string, DeclaringTarget> = {cat: target};
     let shown = 0;
     let made = 0;
@@ -30,7 +30,7 @@ function project({loaded = true, reads = true, load = async (_urls: Record<strin
         },
         refreshWorkspace() { shown++; }};
     const text = '{"type":"number"}';
-    const request = {vm, targetId: 'cat', list: {id: 'L', name: '点数'}, text, isRead: () => reads};
+    const request = {vm, targetId: 'cat', list: {id: 'L', name: '点数'}, kind: 'type' as const, text, isRead: () => reads};
     const declaring = () => Object.values(_blocks).filter(item => item?.opcode === `${namedValues}_declareList`) as Block[];
     return {vm, targets, target, blocks: _blocks, request, declaring, shown: () => shown};
 }
@@ -89,4 +89,27 @@ test('a guessed type is always one that can be declared', () => {
     for (const values of [['a'], [1, true, null], [{a: 1, b: [1, 'x']}, {a: null}], [[[1, 2]], [[]]], [{}], [[]], [{__proto__x: {c: []}}]]) {
         assert.ok(readSchema(JSON.stringify(inferSchema(values as never)))?.schema, JSON.stringify(values));
     }
+});
+test('how a list is held is said with a new block or the one there, and taken back', async () => {
+    const {blocks, request, shown} = project();
+    const says = (id: string) => ({...request, text: id});
+    const holding = () => Object.values(blocks).filter(item => item?.opcode === `${namedValues}_holdList`) as Block[];
+    const made = await sayStorage(says('native'));
+    assert.deepEqual(made, {made: true});
+    assert.equal(holding()[0].fields.STORAGE!.value, 'native');
+    assert.equal(blocks[holding()[0].inputs.LIST!.block!]!.fields.LIST!.id, 'L');
+    assert.equal(saysStorage(request), true);
+    const changed = await sayStorage(says('json-text'));
+    assert.deepEqual(changed, {before: [{id: holding()[0].id, value: 'native'}]});
+    assert.deepEqual([holding().length, holding()[0].fields.STORAGE!.value, shown()], [1, 'json-text', 2]);
+    assert.equal(unsayStorage(says('native'), made as {made: true}), false);
+    assert.equal(unsayStorage(says('json-text'), changed as never), true);
+    assert.equal(unsayStorage(says('json-text'), changed as never), false);
+    assert.deepEqual(await sayStorage({...says('json-text'), isRead: () => false}), {failed: 'unread'});
+    assert.equal(holding()[0].fields.STORAGE!.value, 'native');
+    assert.equal(unsayStorage(says('native'), made as {made: true}), true);
+    assert.deepEqual([Object.keys(blocks), saysStorage(request)], [['hat'], false]);
+    // A declared type is another block.
+    await makeDeclaration(request);
+    assert.equal(saysStorage(request), false);
 });
