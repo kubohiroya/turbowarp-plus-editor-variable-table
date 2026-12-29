@@ -20,11 +20,12 @@ export const isContainer = (value: Json | undefined): value is Json[] | {[key: s
 const losesDigits = (text: string) => (text.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d[\d.eE+-]*/g) ?? [])
     .some(token => /^-?\d+$/.test(token) && !Number.isSafeInteger(Number(token)));
 
-/** How a list holds structured items. Saved in the declaration of the variable, so a project can move from one to another. */
+/** How a list holds structured items. */
 export interface Storage {
     readonly id: 'json-text' | 'native';
     decode(item: ListItem): Decoded;
-    encode(value: Json): ListItem;
+    /** `held` is the item that the value replaces, when there is one. */
+    encode(value: Json, held?: ListItem): ListItem;
     /** Whether an item is still the one that was read. */
     same(a: ListItem | undefined, b: ListItem | undefined): boolean;
 }
@@ -48,16 +49,50 @@ export const jsonText: Storage = {
     same: (a, b) => a === b
 };
 
+const held = new WeakSet<object>();
 /**
- * Plan B: the item is the object or array itself. Edits never write into it, since a clone shares it with its
- * original. Blocks must replace items in the same way: a change made in place could not be told from no change.
+ * An object or array as a list may hold it. The blocks of Scratch turn values into text to join, compare and look for
+ * them; as text it is its JSON, instead of `[object Object]`, which would make all objects equal. That is not saved
+ * with the project. It is frozen, since clones and other lists share it.
+ */
+export function holdValue<T extends Json>(value: T): T {
+    if (!isContainer(value) || held.has(value)) return value;
+    const copy = Array.isArray(value) ? value.map(holdValue) :
+        Object.fromEntries(Object.entries(value).map(([key, part]) => [key, holdValue(part)]));
+    Object.defineProperty(copy, Symbol.toPrimitive, {value: asJsonText});
+    held.add(copy);
+    return Object.freeze(copy) as T;
+}
+function asJsonText(this: Json) { return JSON.stringify(this); }
+
+/**
+ * Plan B: the item is the object or array itself, and text is only ever text. Edits never write into an item, since a
+ * clone shares it with its original. Blocks must replace items in the same way: a change made in place could not be
+ * told from no change.
  */
 export const native: Storage = {
     id: 'native',
     decode: value => ({ok: true, value}),
-    encode: value => value,
-    same: (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b)
+    encode: value => holdValue(value),
+    same: (a, b) => a === b || (isContainer(a) && isContainer(b) && JSON.stringify(a) === JSON.stringify(b))
 };
+
+const holdsJsonText = (item: ListItem | undefined) => {
+    if (typeof item !== 'string') return false;
+    const read = jsonText.decode(item);
+    return read.ok && isContainer(read.value);
+};
+/** For a list that does not say how it holds its items: each is read as it is, and stays as it was when edited. */
+const asHeld = (usual: Storage): Storage => ({
+    id: usual.id,
+    decode: jsonText.decode,
+    encode: (value, item) => (isContainer(item) ? native : holdsJsonText(item) ? jsonText : usual).encode(value),
+    same: native.same
+});
+const heldAsText = asHeld(jsonText), heldAsValues = asHeld(native);
+/** What holds new items in such a list: values once it has some and no JSON text, and JSON text otherwise. */
+export const guessStorage = (items: readonly ListItem[]): Storage =>
+    items.some(isContainer) && !items.some(holdsJsonText) ? heldAsValues : heldAsText;
 
 /** The same list held another way. An item that cannot be read stays as it is. */
 export const convert = (items: readonly ListItem[], from: Storage, to: Storage) => items.map(item => {

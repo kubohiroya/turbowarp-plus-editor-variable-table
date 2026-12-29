@@ -7,7 +7,7 @@ import {makeDeclaration, namedValues, removeDeclaration, type DeclaringTarget, t
 import {labels} from './labels.ts';
 import {ListEditor} from './list-editor.tsx';
 import {readSchema} from './read-schema.ts';
-import {applySplice, invert, jsonText, type ListItem, type Schema, type Splice, type Storage} from './model.ts';
+import {applySplice, guessStorage, invert, jsonText, native, type ListItem, type Schema, type Splice, type Storage} from './model.ts';
 
 interface Variable {id: string; name: string; type: string; value: unknown; _monitorUpToDate?: boolean}
 export interface VariableTableVM extends Omit<DeclaringVM, 'runtime'> {
@@ -22,7 +22,7 @@ export interface VariableTableOptions {
     targetId: string;
     variableId: string;
     getLocale(): string;
-    /** How the list holds objects and arrays. JSON text unless told otherwise. */
+    /** How the list holds objects and arrays. Otherwise the project says so, or the items do. */
     storage?: Storage;
     /**
      * Where Named Values is found when the user declares a type and the project does not have it yet. Without this, the
@@ -66,6 +66,18 @@ function readDeclaration({vm, targetId, variableId}: VariableTableOptions): List
     }
 }
 
+/** An extension whose blocks say how a list holds its items. It is found on the runtime by this method. */
+interface HoldingExtension {getListStorage(targetId: string, listId: string): Storage['id'] | undefined}
+function readStorage({vm, targetId, variableId}: VariableTableOptions): Storage | undefined {
+    for (const [key, extension] of Object.entries(vm.runtime) as [string, Partial<HoldingExtension> | null | undefined][]) {
+        if (!key.startsWith('ext_') || typeof extension?.getListStorage !== 'function') continue;
+        try {
+            const found = [jsonText, native].find(({id}) => id === extension.getListStorage!(targetId, variableId));
+            if (found) return found;
+        } catch { /* An extension that fails leaves the list as it is without the block. */ }
+    }
+}
+
 /** The most items a Scratch list takes. */
 export const maxItems = 200_000;
 const maxHistory = 100;
@@ -73,12 +85,12 @@ const maxHistory = 100;
 type Step = Splice | {declared: string};
 
 function Connected({options, refreshed}: {options: VariableTableOptions; refreshed(listener: () => void): void}) {
-    const {vm, targetId, variableId, storage = jsonText} = options;
+    const {vm, targetId, variableId} = options;
     const read = () => {
         const variable = vm.runtime.getTargetById(targetId)?.variables[variableId];
         return variable?.type === 'list' && Array.isArray(variable.value) ? variable : undefined;
     };
-    const [variable, setVariable] = React.useState(() => ({name: read()?.name ?? '', items: [...read()?.value as ListItem[] ?? []], japanese: /^ja(?:-|$)/i.test(options.getLocale()), declaration: readDeclaration(options)}));
+    const [variable, setVariable] = React.useState(() => ({name: read()?.name ?? '', items: [...read()?.value as ListItem[] ?? []], japanese: /^ja(?:-|$)/i.test(options.getLocale()), declaration: readDeclaration(options), storage: options.storage ?? readStorage(options)}));
     const [history, setHistory] = React.useState<{done: Step[]; undone: Step[]}>({done: [], undone: []});
     const [notice, setNotice] = React.useState('');
     const [making, setMaking] = React.useState(false);
@@ -87,21 +99,23 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         const current = read();
         if (!current) return;
         const next = current.value as ListItem[];
-        const {items, name, japanese, declaration} = shown.current;
+        const {items, name, japanese, declaration, storage} = shown.current;
         const ja = /^ja(?:-|$)/i.test(options.getLocale());
         // Blocks change the list in place, so its items are compared and a copy is kept.
         const same = next.length === items.length && next.every((item, index) => item === items[index]);
         // The declaration is read again after every change of the project, mostly to the same.
         const latest = readDeclaration(options);
         const declared = latest === declaration || JSON.stringify(latest) === JSON.stringify(declaration) ? declaration : latest;
-        if (same && name === current.name && japanese === ja && declared === declaration) return;
-        setVariable(shown.current = {name: current.name, items: same ? items : [...next], japanese: ja, declaration: declared});
+        const holding = options.storage ?? readStorage(options);
+        if (same && name === current.name && japanese === ja && declared === declaration && holding === storage) return;
+        setVariable(shown.current = {name: current.name, items: same ? items : [...next], japanese: ja, declaration: declared, storage: holding});
     };
     refreshed(refresh);
     const closed = React.useRef(false);
     React.useEffect(() => { closed.current = false; return () => { closed.current = true; }; }, []);
     const t = labels(variable.japanese);
     const {declaration} = variable;
+    const storage = React.useMemo(() => variable.storage ?? guessStorage(variable.items), [variable.storage, variable.items]);
     const shownDeclaration = React.useMemo(() => declaration && {text: declaration.text,
         problem: declaration.schema ? undefined : declaration.error ?? t.needsNamedFunctions}, [declaration, t]);
     const splice = (change: Splice, failure: string) => {

@@ -16,12 +16,18 @@ Edits a list variable that holds objects or arrays as a table or a tree, for Tur
 
 One item of the list holds one object or array. Only a `Storage` knows how; the table, the tree and the edits do not.
 
-| `Storage` | One item | State |
+| `Storage` | One item | Text and data |
 |---|---|---|
-| `jsonText` (default) | JSON text, which Scratch can open too | In use |
-| `native` | The object or array itself | Conversion and tests only; not used in the editor |
+| `jsonText` | JSON text, which Scratch can open too | The text `{"a":1}` is read as an object |
+| `native` | The object or array itself | Text is only ever text |
 
-With `native`, blocks must replace an item with a new value rather than change it in place, because a clone shares its items with the original sprite. `convert(items, from, to)` converts either way.
+Which one is used:
+
+1. The `storage` option
+2. `'json-text'` or `'native'` from `getListStorage(targetId, listId)` of an extension, found on `vm.runtime.ext_*`. No published extension has this method yet
+3. Otherwise, how the items are held now. An edited item stays held as it was. A new item is held with `native` in a list that has values and no JSON text, and with `jsonText` in any other
+
+`native` writes values made with `holdValue(value)`: where a block of Scratch needs text, such a value is its JSON instead of `[object Object]`. That is not saved, so it has to be added again after a project loads. The value is frozen, because clones and other lists share it; replace it to change it. `convert(items, from, to)` converts either way.
 
 ## Usage
 

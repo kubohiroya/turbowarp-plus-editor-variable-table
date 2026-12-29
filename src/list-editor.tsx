@@ -73,7 +73,7 @@ function useEditing({items, storage, onSplice}: ListEditorProps, t: Labels) {
         const raw = now.current[index];
         const item = storage.decode(raw);
         const value = m.setAt(item.ok ? item.value : item.text, path, next);
-        return onSplice({index, removed: [raw], inserted: [storage.encode(value)]});
+        return onSplice({index, removed: [raw], inserted: [storage.encode(value, raw)]});
     };
     const start = (index: number, path: Path, schema?: Schema) => {
         const before = read(index, path);
@@ -462,7 +462,7 @@ export function ListEditor(props: ListEditorProps) {
     const addColumn = (name?: string) => {
         const key = name ?? keys.length;
         const inserted = rows.map(({item}, index) => item.ok && m.isContainer(item.value) && Array.isArray(item.value) === (typeof key === 'number') ?
-            storage.encode(m.setAt(item.value, [key], m.emptyValue(m.schemaAt(schema, [key])))) : items[index]);
+            storage.encode(m.setAt(item.value, [key], m.emptyValue(m.schemaAt(schema, [key]))), items[index]) : items[index]);
         onSplice({index: 0, removed: [...items], inserted});
         setColumn(null);
     };
@@ -495,7 +495,7 @@ export function ListEditor(props: ListEditorProps) {
                 <button type="button" aria-label={t.down(at + 1)} disabled={at === items.length - 1} onClick={() => move(1)}>↓</button>
                 <button type="button" aria-label={t.removeItem(at + 1)} onClick={() => { if (editing.commit()) onSplice({index: at, removed: [raw], inserted: []}); }}>{t.remove}</button></span>}
         </div>
-        {at >= 0 && <div className="raw"><b>{t.raw}</b><code>{typeof raw === 'string' ? raw || t.emptyRaw : JSON.stringify(raw)}</code></div>}
+        {at >= 0 && <div className="raw"><b>{t.raw}{m.isContainer(raw) && t.asValue}</b><code>{typeof raw === 'string' ? raw || t.emptyRaw : JSON.stringify(raw)}</code></div>}
         <details className="schema"><summary>{t.schema}{props.declaration ? /^\s*\{/.test(props.declaration.text) ? t.declared : props.declaration.text :
             props.schema ? t.declared : t.undeclared}{props.declaration?.problem && <span className="error" role="status">{t.unread(props.declaration.problem)}</span>}</summary>
             {props.maker && !props.schema && !props.declaration ?

@@ -64,6 +64,30 @@ test('plan B gives the same view, and both convert to each other', () => {
     assert.equal(m.applySplice([{a: 5}], op, m.native.same), undefined);
 });
 
+test('a held value is its JSON where a block of Scratch needs text, and is saved as it was', () => {
+    const value = {toString: 'x', a: [1, {b: null}], __proto__x: true};
+    const item = m.holdValue(value) as typeof value;
+    assert.equal(`${item}`, JSON.stringify(value));
+    assert.equal([item.a, 'x'].join(' '), '[1,{"b":null}] x');
+    assert.equal(JSON.stringify([item]), JSON.stringify([value]));
+    assert.deepEqual(Object.keys(item), Object.keys(value));
+    assert.equal(+(m.holdValue([7]) as unknown as number), NaN);
+    assert.ok(Object.isFrozen(item) && Object.isFrozen(item.a) && !Object.isFrozen(value));
+    assert.equal(m.holdValue(item), item);
+    assert.equal(m.holdValue('{"a":1}'), '{"a":1}');
+});
+test('an item stays held as it was, and new items follow the list', () => {
+    const written = (items: ListItem[], value: Json, item?: ListItem) => m.guessStorage(items).encode(value, item);
+    const text = '{"a":1}', value = {a: 1}, next = {a: 2};
+    assert.deepEqual([written([text], next, text), written([text], next)], ['{"a":2}', '{"a":2}']);
+    assert.deepEqual([written([value, 'x'], next, value), written([value, 'x'], next), written([value, 'x'], next, 'x')], [next, next, next]);
+    // Both in one list: each stays, and new items are the text that Scratch can use.
+    assert.deepEqual([written([text, value], next, text), written([text, value], next, value), written([text, value], next)], ['{"a":2}', next, '{"a":2}']);
+    assert.equal(written([], next), '{"a":2}');
+    assert.deepEqual(m.guessStorage([value, text]).decode(text), {ok: true, value});
+    assert.deepEqual(m.native.decode(text), {ok: true, value: text}, 'text is only text once the project says that values are held');
+});
+
 const player: m.Schema = {type: 'object', additionalProperties: false, required: ['name', 'score'], properties: {
     name: {type: 'string', minLength: 1}, score: {type: 'integer', minimum: 1, maximum: 100}, team: {enum: ['red', 'blue']},
     tags: {type: 'array', items: {type: 'string'}, maxItems: 2}}};
