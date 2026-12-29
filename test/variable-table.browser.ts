@@ -12,6 +12,7 @@ const variables = Object.fromEntries([
     list('scores', [j({name: 'A', score: 82, tags: ['x', 'y']}), j({name: 'B', score: 47}), j({name: 'C', score: null, memo: ''})]),
     list('maze', ['[1,1,1]', '[1,0,1]']), list('floors', ['[[1,2],[3,4]]']),
     list('mixed', [j({a: 1}), '{"a":', 'memo', '{"id":12345678901234567890}']),
+    list('held', [{name: 'A', score: 82}, {name: 'B', score: 47}]), list('both', [{a: 1}, j({a: 2})]),
     list('roster', []), list('full', Array(200000).fill('x')),
     list('log', Array.from({length: 10000}, (_, i) => j({t: i, x: i % 7})))].map(item => [item.id, item]));
 const targets = {cat: {variables}};
@@ -20,6 +21,7 @@ window.vm = {runtime: {getTargetById: id => targets[id], emitProjectChanged: () 
     setVariableValue(target, id, value) { targets[target].variables[id].value = value; return true; }};
 window.declare = (id, declaration) => { vm.runtime.ext_values = {getListDeclaration: (target, list) => target === 'cat' && list === id ? declaration : undefined}; };
 window.value = id => variables[id].value;
+window.hold = (id, storage) => { vm.runtime.ext_holding = {getListStorage: (target, list) => target === 'cat' && list === id ? storage : undefined}; };
 window.show = id => { window.mounted?.dispose(); document.querySelector('#host').replaceChildren();
     window.mounted = mountVariableTable(document.querySelector('#host'), {vm, targetId: 'cat', variableId: id, getLocale: () => window.locale, catalog: {read: async () => ({catalog: {extensions: [{id: 'kubohiroyanamedvalues', url: 'https://example.com/kubohiroyanamedvalues.js'}]}})}, onGone: () => window.gone++}); };
 // A sprite with code, and an extension that reads the declaring block once it is loaded.
@@ -247,6 +249,36 @@ for (const react of ['react', 'react-16'] as const) {
         await declare(page, 'scores', {text: '{"type":"text"}'});
         await page.locator('.schema .error', {hasText: 'schema.type'}).waitFor();
         assert.equal(await page.locator('.bad').count(), 0);
+    });
+    run('values held as they are stay values when edited, and undo puts them back', async page => {
+        await show(page, 'held');
+        await page.locator('.raw', {hasText: '変数に入る項目（値のまま）'}).waitFor();
+        await cell(page, 0, 1).click();
+        await type(page, '90');
+        await page.getByRole('button', {name: '行を追加'}).click();
+        await page.getByRole('button', {name: '列を追加'}).click();
+        await page.getByLabel('列の名前').fill('team');
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await value(page, 'held'), [{name: 'A', score: 90, team: ''}, {name: '', score: 0, team: ''}, {name: 'B', score: 47, team: ''}]);
+        assert.equal(await page.evaluate(() => String((window as any).value('held')[0])), '{"name":"A","score":90,"team":""}');
+        for (let i = 0; i < 3; i++) await page.getByRole('button', {name: '元に戻す'}).click();
+        assert.deepEqual(await value(page, 'held'), [{name: 'A', score: 82}, {name: 'B', score: 47}]);
+    });
+    run('each item keeps how it is held, until the project says how', async page => {
+        await show(page, 'both');
+        for (const row of [0, 1]) { await cell(page, row, 0).click(); await type(page, '5'); }
+        assert.deepEqual(await value(page, 'both'), [{a: 5}, '{"a":5}']);
+        await page.evaluate(() => (window as any).hold('both', 'json-text'));
+        // Nothing on the screen tells when the project was looked at again.
+        await page.waitForTimeout(400);
+        await cell(page, 0, 0).click();
+        await type(page, '6');
+        assert.deepEqual(await value(page, 'both'), ['{"a":6}', '{"a":5}']);
+        await page.evaluate(() => (window as any).hold('both', 'native'));
+        // Text is only text now.
+        await page.locator('.kind', {hasText: /^リスト · 2項目/}).waitFor();
+        await page.getByRole('button', {name: '元に戻す'}).click();
+        assert.deepEqual(await value(page, 'both'), [{a: 5}, '{"a":5}']);
     });
     run('a declaration is made from the guessed type after its content is shown, and undone', async page => {
         await page.evaluate(() => (window as any).code({loaded: false}));
