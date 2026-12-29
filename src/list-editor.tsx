@@ -26,7 +26,9 @@ export interface ListEditorProps {
 const Text = React.createContext<Labels>(labels(true));
 const useText = () => React.useContext(Text);
 type Row = {index: number; item: Decoded};
-type Edit = {index: number; path: Path; before: Json | undefined; raw: ListItem; count: number; text: string; type: JsonType | 'missing'; error?: string};
+type Edit = {index: number; path: Path; before: Json | undefined; raw: ListItem; count: number; text: string; type: JsonType | 'missing'; error?: string;
+    /** The declared values to choose from, the one chosen, and the one the cell had. Without it the value is typed in. */
+    menu?: {choices: m.Choice[]; current: number; chosen: number}};
 
 const rowHeight = 40;
 const width = (text: string) => [...text].reduce((sum, char) => sum + (char > '\u00ff' ? 14 : 8), 0);
@@ -65,12 +67,16 @@ function useEditing({items, storage, onSplice}: ListEditorProps, t: Labels) {
         const value = m.setAt(item.ok ? item.value : item.text, path, next);
         return onSplice({index, removed: [raw], inserted: [storage.encode(value)]});
     };
-    const start = (index: number, path: Path, type?: JsonType) => {
+    const start = (index: number, path: Path, schema?: Schema) => {
         const before = read(index, path);
+        const [type] = m.schemaTypes(m.schemaAt(schema, path));
+        const item = storage.decode(now.current[index]);
+        const menu = item.ok ? m.choicesAt(item.value, schema, path) : undefined;
         const current = before === undefined ? 'missing' : m.typeOf(before);
         const blank = before === undefined || m.isContainer(before);
         setEdit({index, path, before, raw: now.current[index], count: now.current.length,
-            text: blank ? '' : String(before), type: before === undefined && type ? type : current});
+            text: blank ? '' : String(before), type: before === undefined && type ? type : current,
+            menu: menu && {...menu, chosen: menu.current}});
     };
     const changed = edit && (JSON.stringify(read(edit.index, edit.path)) !== JSON.stringify(edit.before) ||
         (items.length !== edit.count && !storage.same(items[edit.index], edit.raw)));
@@ -78,6 +84,15 @@ function useEditing({items, storage, onSplice}: ListEditorProps, t: Labels) {
     const commit = (force = false) => {
         if (!edit) return true;
         if (edit.index >= now.current.length) { setEdit(null); return true; }
+        if (edit.menu) {
+            const {choices, current, chosen} = edit.menu;
+            const choice = choices[chosen];
+            if (chosen === current || choice.kind === 'keep') { setEdit(null); return true; }
+            if (changed && !force) return false;
+            write(edit.index, edit.path, choice.kind === 'value' ? choice.value : undefined);
+            setEdit(null);
+            return true;
+        }
         const same = edit.type === (edit.before === undefined ? 'missing' : m.typeOf(edit.before)) &&
             (m.isContainer(edit.before) || edit.before === undefined || edit.text === String(edit.before));
         if (same) { setEdit(null); return true; }
@@ -95,6 +110,16 @@ function useEditing({items, storage, onSplice}: ListEditorProps, t: Labels) {
 }
 type Editing = ReturnType<typeof useEditing>;
 
+/** The words for one entry. Values that read the same, such as 1 and "1", also say their type. */
+function choiceText(t: Labels, choice: m.Choice, choices: readonly m.Choice[], before: Json | undefined) {
+    const words = (value: Json) => value === '' ? t.emptyText : show(value);
+    if (choice.kind === 'missing') return t.types.missing;
+    if (choice.kind === 'keep') return before === undefined ? t.choose : t.notListed(words(before));
+    const text = words(choice.value);
+    const twice = choices.filter(other => other.kind === 'value' && words(other.value) === text).length > 1;
+    return twice ? t.typed(text, t.types[m.typeOf(choice.value)]) : text;
+}
+
 function EditBox({editing, label, removable, after}: {editing: Editing; label: string; removable: boolean; after(): void}) {
     const t = useText();
     const {edit, setEdit, commit} = editing;
@@ -103,8 +128,9 @@ function EditBox({editing, label, removable, after}: {editing: Editing; label: s
         const input = box.current?.querySelector<HTMLInputElement | HTMLSelectElement>('[data-value]') ?? box.current?.querySelector('select');
         input?.focus();
         if (input instanceof HTMLInputElement) input.select();
-    }, [edit?.type]);
+    }, [edit?.type, !edit?.menu]);
     if (!edit) return null;
+    const {menu} = edit;
     const types: (Edit['type'])[] = ['string', 'number', 'boolean'];
     if (edit.path.length) types.push('null');
     types.push('object', 'array');
@@ -118,6 +144,10 @@ function EditBox({editing, label, removable, after}: {editing: Editing; label: s
             if (event.key === 'Escape') { event.preventDefault(); setEdit(null); after(); }
             if (event.key === 'Enter') { event.preventDefault(); if (commit()) after(); }
         }}>
+        {menu ? <select data-value className="choice" aria-label={label} value={menu.chosen} onChange={event =>
+            setEdit(event.target.value === 'other' ? {...edit, menu: undefined} : {...edit, menu: {...menu, chosen: Number(event.target.value)}})}>
+            {menu.choices.map((choice, index) => <option key={index} value={index}>{choiceText(t, choice, menu.choices, edit.before)}</option>)}
+            <option value="other">{t.otherValue}</option></select> : <>
         {edit.type === 'boolean' ? <select data-value aria-label={label} value={edit.text}
             onChange={event => setEdit({...edit, text: event.target.value, error: undefined})}>
             <option value="true">true</option><option value="false">false</option></select> :
@@ -129,7 +159,7 @@ function EditBox({editing, label, removable, after}: {editing: Editing; label: s
             const type = event.target.value as Edit['type'];
             const text = type === 'boolean' && !/^(true|false)$/.test(edit.text) ? 'false' : edit.text;
             setEdit({...edit, type, text, error: undefined});
-        }}>{types.map(type => <option key={type} value={type}>{t.types[type]}</option>)}</select>
+        }}>{types.map(type => <option key={type} value={type}>{t.types[type]}</option>)}</select></>}
         {edit.error && <span className="error" role="alert">{edit.error}</span>}
     </div>;
 }
@@ -204,7 +234,7 @@ function Table({props, rows, kind, keys, schema, editing, selected, select, open
         if (!editing.commit()) return;
         const value = valueOf(rows[index].item, path);
         if (m.isContainer(value)) openTree(index, path);
-        else editing.start(index, path, m.schemaTypes(m.schemaAt(schema, path))[0]);
+        else editing.start(index, path, schema);
     };
     return <>
         <label className="search">{t.filter}<input type="search" value={filter} onChange={event => setFilter(event.target.value)} placeholder={t.filterHint} />
@@ -322,7 +352,7 @@ function Tree({props, rows, schema, editing, selected, select, open, setOpen}: {
                     {box ? <button type="button" className="fold" aria-label={t.fold(node.key, open.has(id))} onClick={() => flip(id)}>{open.has(id) ? '▼' : '▶'}</button> : <span className="fold" />}
                     <span className={'key' + (typeof parent === 'string' ? '' : ' at')}>{node.key}</span>
                     {active ? <EditBox editing={editing} label={node.key} removable={typeof parent === 'string'} after={() => undefined} /> :
-                        <button type="button" className={'leaf' + (bad ? ' bad' : '')} title={bad} aria-invalid={bad ? true : undefined} onClick={() => { if (!editing.commit()) return; if (box) flip(id); else editing.start(node.index, node.path); }}>
+                        <button type="button" className={'leaf' + (bad ? ' bad' : '')} title={bad} aria-invalid={bad ? true : undefined} onClick={() => { if (!editing.commit()) return; if (box) flip(id); else editing.start(node.index, node.path, schema); }}>
                             {node.broken && <em>{t.syntax}</em>}<Value value={node.value} /></button>}
                     {adding?.id === id ? <form className="addkey" onSubmit={event => {
                         event.preventDefault();

@@ -134,6 +134,54 @@ for (const react of ['react', 'react-16'] as const) {
             await page.screenshot({path: process.env.SCREENSHOT});
         }
     });
+    run('declared choices are picked from a menu, which leaves a value outside them until another is picked', async page => {
+        await declare(page, 'scores', {text: 'Player', schema: {type: 'object', required: ['name'], properties: {name: {enum: ['A', 'Z']}, score: {enum: [47, 90]},
+            memo: {enum: ['', 'ok']}, tags: {type: 'array', items: {enum: ['x', 'w']}}}}});
+        await show(page, 'scores');
+        const before = await value(page, 'scores');
+        const menu = page.locator('select.choice');
+        const options = () => menu.locator('option').allInnerTexts();
+        await cell(page, 0, 1).click();
+        assert.deepEqual(await options(), ['82（選択肢にない値）', '47', '90', 'キーなし', 'ほかの値を入力…']);
+        await page.keyboard.press('Enter');
+        assert.deepEqual(await value(page, 'scores'), before);
+        await cell(page, 0, 1).click();
+        await menu.selectOption({label: '90'});
+        if (process.env.SCREENSHOT) await page.screenshot({path: process.env.SCREENSHOT.replace('.png', '-menu.png')});
+        await page.keyboard.press('Enter');
+        assert.equal((await value(page, 'scores'))[0], '{"name":"A","score":90,"tags":["x","y"]}');
+        await cell(page, 0, 0).click();
+        assert.deepEqual(await options(), ['A', 'Z', 'ほかの値を入力…']);
+        await page.keyboard.press('Escape');
+        await cell(page, 1, 2).click();
+        assert.equal(await menu.locator('option:checked').innerText(), 'キーなし');
+        await menu.selectOption({label: '空の文字列'});
+        await cell(page, 1, 0).click();
+        assert.equal((await value(page, 'scores'))[1], '{"name":"B","score":47,"memo":""}');
+        await menu.selectOption({label: 'ほかの値を入力…'});
+        await type(page, 'Bob');
+        assert.equal((await value(page, 'scores'))[1], '{"name":"Bob","score":47,"memo":""}');
+        await cell(page, 0, 3).click();
+        await page.locator('.node', {hasText: 'y'}).locator('.leaf').last().click();
+        await menu.selectOption({label: 'w'});
+        await page.keyboard.press('Enter');
+        assert.equal((await value(page, 'scores'))[0], '{"name":"A","score":90,"tags":["x","w"]}');
+        await page.getByRole('button', {name: '元に戻す'}).click();
+        assert.equal((await value(page, 'scores'))[0], '{"name":"A","score":90,"tags":["x","y"]}');
+    });
+    run('a choice does not overwrite what the project changed meanwhile', async page => {
+        await declare(page, 'scores', {text: 'Player', schema: {type: 'object', properties: {score: {enum: [47, 90]}}}});
+        await show(page, 'scores');
+        const column = await page.locator('.head button').allInnerTexts().then(texts => texts.indexOf('score'));
+        await cell(page, 1, column).click();
+        await page.locator('select.choice').selectOption({label: '90'});
+        await page.evaluate(() => { (window as any).value('scores')[1] = '{"name":"B","score":5}'; });
+        await page.locator('.conflict').waitFor();
+        await page.keyboard.press('Enter');
+        assert.equal((await value(page, 'scores'))[1], '{"name":"B","score":5}');
+        await page.getByRole('button', {name: '入力した値で上書き'}).click();
+        assert.equal((await value(page, 'scores'))[1], '{"name":"B","score":90}');
+    });
     run('an empty list has the declared columns, and the declaration is followed as it changes', async page => {
         await show(page, 'roster');
         assert.equal(await page.locator('.head button').allInnerTexts().then(texts => texts.join()), '値');

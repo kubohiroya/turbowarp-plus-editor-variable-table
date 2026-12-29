@@ -100,3 +100,21 @@ test('a declared schema gives an empty list its columns and new rows their value
         ['objects', 'matrix', 'nested', 'scalars']);
     assert.deepEqual(m.columnKeys([], 'matrix', row), [0, 1]);
 });
+
+test('listed values make a menu that starts at the value there now', () => {
+    const at = (item: m.Json, path: m.Path, schema: m.Schema = player) => {
+        const menu = m.choicesAt(item, schema, path);
+        return menu && [menu.choices.map(choice => choice.kind === 'value' ? choice.value : choice.kind), menu.current];
+    };
+    assert.deepEqual(at({team: 'blue'}, ['team']), [['red', 'blue', 'missing'], 1]);
+    assert.deepEqual(at({}, ['team']), [['red', 'blue', 'missing'], 2]);
+    assert.deepEqual(at({team: 'green'}, ['team']), [['keep', 'red', 'blue', 'missing'], 0]);
+    assert.equal(at({name: 'A'}, ['name']), undefined);
+    const needed: m.Schema = {required: ['a'], properties: {a: {enum: [1, '1', null]}, b: {const: 5}}};
+    assert.deepEqual(at({a: '1'}, ['a'], needed), [[1, '1', null], 1]);
+    assert.deepEqual(at({}, ['a'], needed), [['keep', 1, '1', null], 0]);
+    assert.deepEqual(at({b: 5}, ['b'], needed), [[5, 'missing'], 0]);
+    assert.deepEqual(at([1, 9], [1], {items: {enum: [0, 1]}}), [['keep', 0, 1], 0]);
+    assert.deepEqual(at('2', [], {type: 'number', enum: [1, 2]}), [[1, 2], 1]);
+    assert.deepEqual(at('x', [], {type: 'number', enum: [1, 2]}), [['keep', 1, 2], 0]);
+});

@@ -27,7 +27,7 @@ export const css = `.tw-variable-table{color-scheme:var(--color-scheme,light);--
 .tw-variable-table .bad{box-shadow:inset 0 -3px var(--bad)}.tw-variable-table em{flex:none;margin-inline-end:8px;font-style:normal;font-size:13px;color:var(--bad)}
 .tw-variable-table .cell.editing{overflow:visible;padding:0;z-index:3;position:relative}
 .tw-variable-table .editbox{display:flex;align-items:center;gap:4px;padding:2px;background:var(--bg);border:2px solid var(--list);border-radius:6px;position:relative}.tw-variable-table .cell .editbox{position:absolute;left:0;top:-3px;width:max(100%,260px)}
-.tw-variable-table .editbox [data-value],.tw-variable-table .fixed{flex:1 1 120px;width:100px}.tw-variable-table .fixed{padding:0 8px;color:var(--soft)}.tw-variable-table .editbox select:last-of-type{flex:0 0 auto;font-size:14px;padding:0 2px}.tw-variable-table [aria-invalid=true]{border-color:var(--bad)}
+.tw-variable-table .editbox [data-value],.tw-variable-table .fixed{flex:1 1 120px;width:100px}.tw-variable-table .fixed{padding:0 8px;color:var(--soft)}.tw-variable-table .editbox select:last-of-type{flex:0 0 auto;font-size:14px;padding:0 2px}.tw-variable-table .editbox select.choice:last-of-type{flex:1 1 120px;font-size:16px;padding:0 8px}.tw-variable-table [aria-invalid=true]{border-color:var(--bad)}
 .tw-variable-table .error{color:var(--bad);font-size:13px}.tw-variable-table .editbox .error{position:absolute;top:100%;left:0;padding:2px 8px;background:var(--bg);border:1px solid var(--bad);border-radius:4px;white-space:nowrap}
 .tw-variable-table .empty{padding:16px;color:var(--soft)}
 .tw-variable-table .node{position:absolute;top:0;left:0;right:0;height:40px;display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--line);padding-inline-end:8px}

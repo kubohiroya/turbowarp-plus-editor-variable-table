@@ -225,6 +225,27 @@ export function misfitAt(item: Json, schema: Schema | undefined, path: Path = []
     if (value === undefined) return typeof key === 'string' && parent.required?.includes(key) ? 'missing' : undefined;
     return childMisfit(value, parent, key);
 }
+/** An entry of the menu for a cell whose values are declared one by one. `keep` leaves the cell as it is. */
+export type Choice = {kind: 'value'; value: Json} | {kind: 'missing'} | {kind: 'keep'};
+/**
+ * The menu for the value at `path`, and the entry that stands for the value there now. Nothing when the schema does not
+ * list the values. A value that is not listed gets an entry of its own, so opening the menu never changes it.
+ */
+export function choicesAt(item: Json, schema: Schema | undefined, path: Path): {choices: Choice[]; current: number} | undefined {
+    const own = schemaAt(schema, path);
+    const listed = own?.const !== undefined ? [own.const] : own?.enum;
+    if (!listed?.length) return;
+    const key = path[path.length - 1];
+    const value = getAt(item, path);
+    const choices: Choice[] = listed.map(value => ({kind: 'value', value}));
+    if (typeof key === 'string' && !schemaAt(schema, path.slice(0, -1))?.required?.includes(key)) choices.push({kind: 'missing'});
+    // An item that a block put in as text is the listed number or boolean, as in `misfitAt`.
+    const text = !path.length && typeof value === 'string' && !misfitAt(item, schema);
+    const current = choices.findIndex(choice => choice.kind === 'missing' ? value === undefined :
+        choice.kind === 'value' && value !== undefined && equal(choice.value, value));
+    const found = current < 0 && text ? listed.findIndex(choice => String(choice) === value || Number(value) === choice) : current;
+    return found < 0 ? {choices: [{kind: 'keep'}, ...choices], current: 0} : {choices, current: found};
+}
 /** Whether one value has the declared type. An undeclared property has none to break. */
 export function fits(value: Json | undefined, schema: Schema | undefined, required: boolean): boolean {
     if (value === undefined) return !required;
