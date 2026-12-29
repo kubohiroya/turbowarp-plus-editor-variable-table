@@ -13,6 +13,8 @@ export interface ListEditorProps {
     storage: Storage;
     /** The declared schema of one item. Without it the types come from the items. */
     schema?: Schema;
+    /** What the project declares, by name or as JSON text, and why it gives no schema. */
+    declaration?: {readonly text: string; readonly problem?: string};
     /** Without it the type is only shown, not declared. */
     onDeclare?(schema: Schema | undefined): void;
     /** Apply a change to the list as it is now. False when the items it replaces are no longer there. */
@@ -132,6 +134,9 @@ function EditBox({editing, label, removable, after}: {editing: Editing; label: s
     </div>;
 }
 
+const describe = (t: Labels, misfit: m.Misfit | undefined, value: Json | undefined) =>
+    misfit && (misfit === 'type' ? t.mismatch(t.types[m.typeOf(value!)]) : t.misfits[misfit]);
+
 function Conflict({editing}: {editing: Editing}) {
     const t = useText();
     if (!editing.edit || !editing.changed) return null;
@@ -223,22 +228,24 @@ function Table({props, rows, kind, keys, schema, editing, selected, select, open
                     const index = order[place];
                     const {item} = rows[index];
                     const fitsTable = item.ok && (kind === 'scalars' || (m.isContainer(item.value) && Array.isArray(item.value) !== (kind === 'objects' || kind === 'mixed')));
-                    const cells: {path: Path; value: Json | undefined; size: number; bad: boolean}[] = fitsTable ? heads.map(header => {
+                    const cells: {path: Path; value: Json | undefined; size: number; bad?: string}[] = item.ok && fitsTable ? heads.map(header => {
                         const path = paths.get(header.column.id)!;
                         const value = valueOf(item, path);
-                        const declared = m.schemaAt(props.schema, path);
-                        const bad = Boolean(props.schema) && !m.fits(value, declared, kind === 'objects' && Boolean(props.schema!.required?.includes(String(path[0]))));
-                        return {path, value, size: header.getSize(), bad};
-                    }) : [{path: [], value: item.ok ? item.value : item.text, size: loose, bad: Boolean(props.schema)}];
+                        return {path, value, size: header.getSize(), bad: describe(t, m.misfitAt(item.value, props.schema, path), value)};
+                    }) : [{path: [], value: item.ok ? item.value : item.text, size: loose,
+                        bad: item.ok ? describe(t, m.misfitAt(item.value, props.schema), item.value) : props.schema && t[item.reason]}];
+                    // A limit on the whole row, such as its length, has no cell of its own.
+                    const rowMisfit = item.ok && fitsTable && kind !== 'scalars' ? m.misfitAt(item.value, props.schema) : undefined;
                     return <div key={index} role="row" aria-rowindex={index + 2} className={'row' + (index === selected ? ' on' : '')} style={{transform: `translateY(${start}px)`, width: total}}>
-                        <div className="cell num" role="rowheader" style={{width: indexWidth}} onClick={() => select(index)}>{index + 1}</div>
+                        <div className={'cell num' + (rowMisfit ? ' bad' : '')} role="rowheader" style={{width: indexWidth}}
+                            title={item.ok ? describe(t, rowMisfit, item.value) : undefined} onClick={() => select(index)}>{index + 1}</div>
                         {cells.map(({path, value, size, bad}, column) => {
                             const {edit} = editing;
                             const active = edit && edit.index === index && pathId(edit.path) === pathId(path);
                             const label = t.item(index + 1, path.join('.'));
                             return <div key={column} role="gridcell" data-cell={`${place}:${column}`} style={{width: size}}
                                 className={'cell' + (active ? ' editing' : '') + (bad ? ' bad' : '') + (fitsTable ? '' : ' whole')}
-                                title={bad ? t.mismatch(value === undefined ? t.requiredMissing : t.types[m.typeOf(value)]) : undefined}
+                                title={bad} aria-invalid={bad ? true : undefined}
                                 tabIndex={cell.row === place && cell.column === column ? 0 : -1}
                                 onFocus={event => { if (event.target === event.currentTarget) { setCell({row: place, column}); select(index); } }}
                                 onClick={() => { if (!active) open(index, path); }}
@@ -307,13 +314,15 @@ function Tree({props, rows, schema, editing, selected, select, open, setOpen}: {
                 const {edit} = editing;
                 const active = edit && edit.index === node.index && pathId(edit.path) === pathId(node.path);
                 const parent = node.path.length ? node.path[node.path.length - 1] : undefined;
+                const {item} = rows[node.index];
+                const bad = item.ok ? describe(t, m.misfitAt(item.value, props.schema, node.path), node.value) : undefined;
                 return <div key={id} role="treeitem" aria-level={node.level + 1} aria-expanded={box ? open.has(id) : undefined} aria-selected={node.index === selected}
                     className={'node' + (node.index === selected ? ' on' : '')} style={{transform: `translateY(${start}px)`, paddingInlineStart: 6 + node.level * 20}}
                     onClick={() => select(node.index)}>
                     {box ? <button type="button" className="fold" aria-label={t.fold(node.key, open.has(id))} onClick={() => flip(id)}>{open.has(id) ? '▼' : '▶'}</button> : <span className="fold" />}
                     <span className={'key' + (typeof parent === 'string' ? '' : ' at')}>{node.key}</span>
                     {active ? <EditBox editing={editing} label={node.key} removable={typeof parent === 'string'} after={() => undefined} /> :
-                        <button type="button" className="leaf" onClick={() => { if (!editing.commit()) return; if (box) flip(id); else editing.start(node.index, node.path); }}>
+                        <button type="button" className={'leaf' + (bad ? ' bad' : '')} title={bad} aria-invalid={bad ? true : undefined} onClick={() => { if (!editing.commit()) return; if (box) flip(id); else editing.start(node.index, node.path); }}>
                             {node.broken && <em>{t.syntax}</em>}<Value value={node.value} /></button>}
                     {adding?.id === id ? <form className="addkey" onSubmit={event => {
                         event.preventDefault();
@@ -343,8 +352,8 @@ export function ListEditor(props: ListEditorProps) {
     }, [items, storage]);
     last.current = {items, rows, storage};
     const decoded = React.useMemo(() => rows.map(row => row.item), [rows]);
-    const kind = React.useMemo(() => m.inferKind(decoded), [decoded]);
-    const keys = React.useMemo(() => m.columnKeys(decoded, kind), [decoded, kind]);
+    const kind = React.useMemo(() => decoded.length ? m.inferKind(decoded) : m.schemaKind(props.schema), [decoded, props.schema]);
+    const keys = React.useMemo(() => m.columnKeys(decoded, kind, props.schema), [decoded, kind, props.schema]);
     const inferred = React.useMemo(() => m.inferSchema(decoded.flatMap(item => item.ok ? [item.value] : [])), [decoded]);
     const schema = props.schema ?? inferred;
     const [view, setView] = React.useState<'table' | 'tree'>(kind === 'nested' ? 'tree' : 'table');
@@ -373,7 +382,7 @@ export function ListEditor(props: ListEditorProps) {
     const addColumn = (name?: string) => {
         const key = name ?? keys.length;
         const inserted = rows.map(({item}, index) => item.ok && m.isContainer(item.value) && Array.isArray(item.value) === (typeof key === 'number') ?
-            storage.encode(m.setAt(item.value, [key], m.emptyValue(typeof key === 'number' ? inferred.items : undefined))) : items[index]);
+            storage.encode(m.setAt(item.value, [key], m.emptyValue(m.schemaAt(schema, [key])))) : items[index]);
         onSplice({index: 0, removed: [...items], inserted});
         setColumn(null);
     };
@@ -407,7 +416,8 @@ export function ListEditor(props: ListEditorProps) {
                 <button type="button" aria-label={t.removeItem(at + 1)} onClick={() => { if (editing.commit()) onSplice({index: at, removed: [raw], inserted: []}); }}>{t.remove}</button></span>}
         </div>
         {at >= 0 && <div className="raw"><b>{t.raw}</b><code>{typeof raw === 'string' ? raw || t.emptyRaw : JSON.stringify(raw)}</code></div>}
-        <details className="schema"><summary>{t.schema}{props.schema ? t.declared : t.undeclared}</summary>
+        <details className="schema"><summary>{t.schema}{props.declaration ? /^\s*\{/.test(props.declaration.text) ? t.declared : props.declaration.text :
+            props.schema ? t.declared : t.undeclared}{props.declaration?.problem && <span className="error" role="status">{t.unread(props.declaration.problem)}</span>}</summary>
             {props.onDeclare && <><p>{props.schema ? t.declaredHelp : t.undeclaredHelp}</p>
                 <button type="button" onClick={() => props.onDeclare!(props.schema ? undefined : inferred)}>{props.schema ? t.undeclare : t.declare}</button></>}
             <pre>{JSON.stringify(schema, null, 2)}</pre></details>

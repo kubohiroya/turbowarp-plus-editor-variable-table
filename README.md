@@ -36,9 +36,19 @@ table.dispose();
 
 `ListEditor` is a React component with no VM. `./model` holds the conversions and edits, with neither DOM nor VM.
 
+## Declared types
+
+`mountVariableTable` reads what a project declares for the list from an extension on `vm.runtime`, under a name that starts with `ext_`, with a method `getListDeclaration(targetId, listId)`. [Named Values](https://github.com/kubohiroya/turbowarp-named-values) 0.3.0 and later has it, for its block `each item of [LIST] follows schema [SCHEMA]`.
+
+- Values that do not fit are marked in the table and the tree. They can still be entered.
+- An empty list shows the declared properties as columns. A new row gets its required keys with empty values.
+- When the schema cannot be read, the reason is shown and the type is guessed from the items.
+- The keywords are `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems` and `maxItems`.
+- Where the items themselves are numbers or booleans, text such as `5` counts as one, since blocks put text into a list.
+
 ## Not yet
 
-- Saving a declared type. `ListEditor` takes `schema` and `onDeclare`, but `mountVariableTable` only shows the type guessed from the items.
+- Making a declaration from the table. `ListEditor` takes `onDeclare`, but `mountVariableTable` does not pass it. Declare with the block.
 
 ## Development
 

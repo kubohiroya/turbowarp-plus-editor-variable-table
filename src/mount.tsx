@@ -5,7 +5,7 @@ import {render, unmountComponentAtNode} from 'react-dom';
 import {css} from './css.ts';
 import {labels} from './labels.ts';
 import {ListEditor} from './list-editor.tsx';
-import {applySplice, invert, jsonText, type ListItem, type Splice, type Storage} from './model.ts';
+import {applySplice, invert, jsonText, type ListItem, type Schema, type Splice, type Storage} from './model.ts';
 
 interface Variable {id: string; name: string; type: string; value: unknown; _monitorUpToDate?: boolean}
 export interface VariableTableVM {
@@ -26,6 +26,25 @@ export interface VariableTableOptions {
     onGone?(): void;
 }
 
+/** What the project declares for the items of a list. Without a schema or an error, nothing there can read schemas. */
+export interface ListDeclaration {
+    readonly text: string;
+    readonly schema?: Readonly<Record<string, unknown>>;
+    readonly error?: string;
+}
+/** An extension that declares lists, such as Named Values. It is found on the runtime by this method. */
+interface DeclaringExtension {getListDeclaration(targetId: string, listId: string): ListDeclaration | undefined}
+
+function readDeclaration({vm, targetId, variableId}: VariableTableOptions): ListDeclaration | undefined {
+    for (const [key, extension] of Object.entries(vm.runtime) as [string, Partial<DeclaringExtension> | null | undefined][]) {
+        if (!key.startsWith('ext_') || typeof extension?.getListDeclaration !== 'function') continue;
+        try {
+            const found = extension.getListDeclaration(targetId, variableId);
+            if (found) return found;
+        } catch { /* An extension that fails leaves the list as it is without a declaration. */ }
+    }
+}
+
 /** The most items a Scratch list takes. */
 export const maxItems = 200_000;
 const maxHistory = 100;
@@ -36,7 +55,7 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         const variable = vm.runtime.getTargetById(targetId)?.variables[variableId];
         return variable?.type === 'list' && Array.isArray(variable.value) ? variable : undefined;
     };
-    const [variable, setVariable] = React.useState(() => ({name: read()?.name ?? '', items: [...read()?.value as ListItem[] ?? []], japanese: /^ja(?:-|$)/i.test(options.getLocale())}));
+    const [variable, setVariable] = React.useState(() => ({name: read()?.name ?? '', items: [...read()?.value as ListItem[] ?? []], japanese: /^ja(?:-|$)/i.test(options.getLocale()), declaration: readDeclaration(options)}));
     const [history, setHistory] = React.useState<{done: Splice[]; undone: Splice[]}>({done: [], undone: []});
     const [notice, setNotice] = React.useState('');
     const shown = React.useRef(variable);
@@ -44,15 +63,21 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         const current = read();
         if (!current) return;
         const next = current.value as ListItem[];
-        const {items, name, japanese} = shown.current;
+        const {items, name, japanese, declaration} = shown.current;
         const ja = /^ja(?:-|$)/i.test(options.getLocale());
         // Blocks change the list in place, so its items are compared and a copy is kept.
         const same = next.length === items.length && next.every((item, index) => item === items[index]);
-        if (same && name === current.name && japanese === ja) return;
-        setVariable(shown.current = {name: current.name, items: same ? items : [...next], japanese: ja});
+        // The declaration is read again after every change of the project, mostly to the same.
+        const latest = readDeclaration(options);
+        const declared = latest === declaration || JSON.stringify(latest) === JSON.stringify(declaration) ? declaration : latest;
+        if (same && name === current.name && japanese === ja && declared === declaration) return;
+        setVariable(shown.current = {name: current.name, items: same ? items : [...next], japanese: ja, declaration: declared});
     };
     refreshed(refresh);
     const t = labels(variable.japanese);
+    const {declaration} = variable;
+    const shownDeclaration = React.useMemo(() => declaration && {text: declaration.text,
+        problem: declaration.schema ? undefined : declaration.error ?? t.needsNamedFunctions}, [declaration, t]);
     const splice = (change: Splice, failure: string) => {
         const current = read();
         if (!current) return false;
@@ -78,6 +103,7 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
     return <>
         {notice && <div className="tw-variable-table tw-variable-table--notice"><p className="notice" role="status">{notice}</p></div>}
         <ListEditor name={variable.name} items={variable.items} storage={storage} japanese={variable.japanese}
+            schema={declaration?.schema as Schema | undefined} declaration={shownDeclaration}
             onSplice={change => {
                 const ok = splice(change, t.notApplied);
                 if (ok) setHistory(({done}) => ({done: [...done, change].slice(-maxHistory), undone: []}));

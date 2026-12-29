@@ -78,14 +78,15 @@ export function inferKind(items: readonly Decoded[]): Kind {
     return 'mixed';
 }
 
-/** The columns of the table: every property in order of first appearance, or the positions of the longest row. */
-export function columnKeys(items: readonly Decoded[], kind: Kind): (string | number)[] {
+/** The columns of the table: the declared properties and then the others as they appear, or the positions of the longest row. */
+export function columnKeys(items: readonly Decoded[], kind: Kind, declared?: Schema): (string | number)[] {
     if (kind === 'scalars') return [];
     if (kind === 'matrix' || kind === 'nested') {
-        const width = items.reduce((max, item) => item.ok && Array.isArray(item.value) ? Math.max(max, item.value.length) : max, 0);
+        const width = items.reduce((max, item) => item.ok && Array.isArray(item.value) ? Math.max(max, item.value.length) : max, 0) ||
+            (items.length ? 0 : (emptyValue(declared) as Json[]).length);
         return Array.from({length: width}, (_, index) => index);
     }
-    const keys = new Set<string>();
+    const keys = new Set<string>(Object.keys(declared?.properties ?? {}));
     for (const item of items) if (item.ok && isContainer(item.value) && !Array.isArray(item.value))
         for (const key of Object.keys(item.value)) keys.add(key);
     return [...keys];
@@ -138,7 +139,22 @@ export function parseInput(text: string, type: JsonType): Json | undefined {
     }
 }
 
-export type Schema = {type: JsonType | JsonType[]; items?: Schema; properties?: Record<string, Schema>; required?: string[]};
+/** The keywords of JSON Schema that the Named Functions extension checks. */
+export interface Schema {
+    type?: JsonType | 'integer' | (JsonType | 'integer')[];
+    items?: Schema;
+    properties?: Record<string, Schema>;
+    required?: string[];
+    additionalProperties?: boolean;
+    enum?: Json[];
+    const?: Json;
+    minimum?: number;
+    maximum?: number;
+    minLength?: number;
+    maxLength?: number;
+    minItems?: number;
+    maxItems?: number;
+}
 const order: JsonType[] = ['string', 'number', 'boolean', 'object', 'array', 'null'];
 /** The JSON Schema that every value fits, in the subset that structured-data checks. */
 export function inferSchema(values: readonly Json[]): Schema {
@@ -155,22 +171,81 @@ export function inferSchema(values: readonly Json[]): Schema {
     }
     return schema;
 }
-export const schemaTypes = (schema: Schema | undefined) => schema ? [schema.type].flat() : [];
+const declaredTypes = (schema: Schema | undefined) => schema?.type === undefined ? [] : [schema.type].flat();
+/** The types of the cells a schema allows. An integer is a number here. */
+export const schemaTypes = (schema: Schema | undefined): JsonType[] => declaredTypes(schema).map(type => type === 'integer' ? 'number' : type);
+const childSchema = (schema: Schema | undefined, key: string | number) => typeof key === 'number' ? schema?.items :
+    schema?.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined;
 export const schemaAt = (schema: Schema | undefined, path: Path): Schema | undefined =>
-    path.reduce<Schema | undefined>((current, key) => typeof key === 'number' ? current?.items :
-        current?.properties && Object.hasOwn(current.properties, key) ? current.properties[key] : undefined, schema);
+    path.reduce<Schema | undefined>(childSchema, schema);
+
+/** Why a value does not fit: its type, a limit or the allowed values, a missing or undeclared key, or something inside it. */
+export type Misfit = 'type' | 'value' | 'missing' | 'undeclared' | 'inside';
+const equal = (a: Json, b: Json): boolean => JSON.stringify(a) === JSON.stringify(b);
+const outside = (size: number, least = -Infinity, most = Infinity) => size < least || size > most;
+
+/** One value against its own schema. What it holds is not looked at. */
+function ownMisfit(value: Json, schema: Schema): Misfit | undefined {
+    const types = declaredTypes(schema);
+    if (types.length && !types.some(type => type === 'integer' ? Number.isInteger(value) : type === typeOf(value))) return 'type';
+    return (schema.enum && !schema.enum.some(item => equal(item, value))) || (schema.const !== undefined && !equal(schema.const, value)) ||
+        (typeof value === 'number' && outside(value, schema.minimum, schema.maximum)) ||
+        (typeof value === 'string' && outside([...value].length, schema.minLength, schema.maxLength)) ||
+        (Array.isArray(value) && outside(value.length, schema.minItems, schema.maxItems)) ? 'value' : undefined;
+}
+function misfitOf(value: Json, schema: Schema | undefined): Misfit | undefined {
+    if (!schema) return;
+    const own = ownMisfit(value, schema);
+    if (own || !isContainer(value)) return own;
+    if (!Array.isArray(value) && schema.required?.some(key => !Object.hasOwn(value, key))) return 'inside';
+    const entries: [string | number, Json][] = Array.isArray(value) ? value.map((item, index) => [index, item]) : Object.entries(value);
+    return entries.some(([key, item]) => childMisfit(item, schema, key)) ? 'inside' : undefined;
+}
+const childMisfit = (value: Json, parent: Schema, key: string | number): Misfit | undefined =>
+    typeof key === 'string' && parent.additionalProperties === false && !childSchema(parent, key) ? 'undeclared' :
+        misfitOf(value, childSchema(parent, key));
+
+/**
+ * What is wrong at `path` of one item, or nothing. Blocks put numbers and booleans into a list as text, so an item that
+ * is such a text fits a schema of that type.
+ */
+export function misfitAt(item: Json, schema: Schema | undefined, path: Path = []): Misfit | undefined {
+    if (!schema) return;
+    if (!path.length) {
+        const found = misfitOf(item, schema);
+        if (found !== 'type' || typeof item !== 'string') return found;
+        const read = schemaTypes(schema).filter(type => type === 'number' || type === 'boolean')
+            .map(type => parseInput(item, type)).find(value => value !== undefined);
+        return read === undefined ? found : misfitOf(read, schema);
+    }
+    const parent = schemaAt(schema, path.slice(0, -1));
+    const key = path[path.length - 1];
+    const value = getAt(item, path);
+    if (!parent) return;
+    if (value === undefined) return typeof key === 'string' && parent.required?.includes(key) ? 'missing' : undefined;
+    return childMisfit(value, parent, key);
+}
 /** Whether one value has the declared type. An undeclared property has none to break. */
 export function fits(value: Json | undefined, schema: Schema | undefined, required: boolean): boolean {
     if (value === undefined) return !required;
-    return !schema || schemaTypes(schema).includes(typeOf(value));
+    return !schema || !ownMisfit(value, schema);
 }
+/** What a list without items is going to hold, as its schema says. */
+export function schemaKind(schema: Schema | undefined): Kind {
+    const type = schemaTypes(schema)[0];
+    return type === 'object' ? 'objects' : type !== 'array' ? 'scalars' : schemaTypes(schema!.items)[0] === 'array' ? 'nested' : 'matrix';
+}
+/** The longest array that a new row gets because of `minItems`. */
+const maxNewItems = 1000;
 /** An empty value of the declared type, for a new row. */
 export function emptyValue(schema: Schema | undefined, width = 0): Json {
+    if (schema?.const !== undefined) return schema.const;
+    if (schema?.enum?.length) return schema.enum[0];
     switch (schemaTypes(schema)[0]) {
-    case 'number': return 0;
+    case 'number': return Math.min(schema!.maximum ?? Infinity, Math.max(schema!.minimum ?? -Infinity, 0));
     case 'boolean': return false;
     case 'null': return null;
-    case 'array': return Array.from({length: width}, () => emptyValue(schema!.items));
+    case 'array': return Array.from({length: Math.max(width, Math.min(maxNewItems, schema!.minItems ?? 0))}, () => emptyValue(schema!.items));
     case 'object': return Object.fromEntries(Object.entries(schema!.properties ?? {})
         .filter(([key]) => schema!.required?.includes(key)).map(([key, item]) => [key, emptyValue(item)]));
     default: return '';
