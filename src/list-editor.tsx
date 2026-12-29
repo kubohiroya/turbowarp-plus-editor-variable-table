@@ -228,7 +228,11 @@ function Table({props, rows, kind, keys, schema, editing, selected, select, open
         setCell(next);
         if (order[next.row] !== undefined) select(order[next.row]);
         virtual.scrollToIndex(next.row);
-        requestAnimationFrame(() => scroller.current?.querySelector<HTMLElement>(`[data-cell="${next.row}:${next.column}"]`)?.focus());
+        requestAnimationFrame(() => {
+            // Another cell may have been opened since. Taking its focus would end that edit.
+            if (scroller.current?.querySelector('.editbox')) return;
+            scroller.current?.querySelector<HTMLElement>(`[data-cell="${next.row}:${next.column}"]`)?.focus();
+        });
     };
     const open = (index: number, path: Path) => {
         if (!editing.commit()) return;

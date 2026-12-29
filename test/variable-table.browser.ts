@@ -169,6 +169,21 @@ for (const react of ['react', 'react-16'] as const) {
         await page.getByRole('button', {name: '元に戻す'}).click();
         assert.equal((await value(page, 'scores'))[0], '{"name":"A","score":90,"tags":["x","y"]}');
     });
+    run('a cell opened right after another edit keeps its focus', async page => {
+        await show(page, 'scores');
+        // The focus returns to the cell a frame after Enter. Here that frame comes late, as on a busy machine.
+        await page.evaluate(() => {
+            const frame = window.requestAnimationFrame.bind(window);
+            window.requestAnimationFrame = callback => window.setTimeout(() => frame(callback), 150);
+        });
+        await cell(page, 0, 1).click();
+        await page.keyboard.press('Enter');
+        await cell(page, 1, 1).click();
+        await page.waitForTimeout(400);
+        assert.equal(await page.locator('[data-value]').count(), 1);
+        await type(page, '48');
+        assert.equal((await value(page, 'scores'))[1], '{"name":"B","score":48}');
+    });
     run('a choice does not overwrite what the project changed meanwhile', async page => {
         await declare(page, 'scores', {text: 'Player', schema: {type: 'object', properties: {score: {enum: [47, 90]}}}});
         await show(page, 'scores');
