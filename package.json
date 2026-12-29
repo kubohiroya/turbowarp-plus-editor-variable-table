@@ -1,6 +1,6 @@
 {
   "name": "@kubohiroya/turbowarp-plus-editor-variable-table",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Edits a list variable that holds objects or arrays as a table or a tree, for TurboWarp Plus Editor",
   "type": "module",
   "license": "MPL-2.0",

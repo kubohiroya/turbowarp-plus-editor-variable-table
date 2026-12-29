@@ -220,6 +220,15 @@ for (const react of ['react', 'react-16'] as const) {
         await page.locator('.schema summary', {hasText: 'なし（中身から推定）'}).waitFor();
         assert.equal(await page.locator('.bad').count(), 0);
     });
+    run('a schema written as JSON is read without Named Functions', async page => {
+        await declare(page, 'scores', {text: JSON.stringify(player)});
+        await show(page, 'scores');
+        assert.equal(await cell(page, 0, 1).getAttribute('aria-invalid'), 'true');
+        assert.equal(await page.locator('.schema .error').count(), 0);
+        await declare(page, 'scores', {text: '{"type":"text"}'});
+        await page.locator('.schema .error', {hasText: 'schema.type'}).waitFor();
+        assert.equal(await page.locator('.bad').count(), 0);
+    });
     run('a long list draws what is in sight, and a full list takes no more', async page => {
         await show(page, 'log');
         assert.ok(await page.locator('.row').count() < 60);
