@@ -9,10 +9,15 @@ const block = (id: string, more: Partial<Block> = {}): Block => ({id, opcode: 'e
     parent: null, next: null, inputs: {}, fields: {}, x: 0, y: 0, ...more});
 function project({loaded = true, reads = true, load = async (_urls: Record<string, string>) => {}} = {}) {
     const _blocks: Record<string, Block | undefined> = {hat: block('hat', {x: 100, y: 30})};
+    const edits: object[] = [];
     const target: DeclaringTarget = {id: 'cat', blocks: {_blocks, deleteBlock(id) {
         for (const input of Object.values(_blocks[id]?.inputs ?? {})) { delete _blocks[input!.block!]; delete _blocks[input!.shadow!]; }
         delete _blocks[id];
-    }, changeBlock({id, name, value}) { _blocks[id]!.fields[name]!.value = value; }}, comments: {}};
+    }, blocklyListen(event) {
+        edits.push(event.toJson());
+        if (event.type === 'delete') this.deleteBlock(event.blockId);
+        else _blocks[event.blockId]!.fields[event.name]!.value = event.newValue;
+    }}, comments: {}};
     const targets: Record<string, DeclaringTarget> = {cat: target};
     let shown = 0;
     let made = 0;
@@ -32,7 +37,7 @@ function project({loaded = true, reads = true, load = async (_urls: Record<strin
     const text = '{"type":"number"}';
     const request = {vm, targetId: 'cat', list: {id: 'L', name: '点数'}, kind: 'type' as const, text, isRead: () => reads};
     const declaring = () => Object.values(_blocks).filter(item => item?.opcode === `${namedValues}_declareList`) as Block[];
-    return {vm, targets, target, blocks: _blocks, request, declaring, shown: () => shown};
+    return {vm, targets, target, edits, blocks: _blocks, request, declaring, shown: () => shown};
 }
 
 test('the block names the list and the schema, above the scripts, and goes away again', async () => {
@@ -91,7 +96,7 @@ test('a guessed type is always one that can be declared', () => {
     }
 });
 test('how a list is held is said with a new block or the one there, and taken back', async () => {
-    const {blocks, request, shown} = project();
+    const {blocks, request, shown, edits} = project();
     const says = (id: string) => ({...request, text: id});
     const holding = () => Object.values(blocks).filter(item => item?.opcode === `${namedValues}_holdList`) as Block[];
     const made = await sayStorage(says('native'));
@@ -109,6 +114,11 @@ test('how a list is held is said with a new block or the one there, and taken ba
     assert.equal(holding()[0].fields.STORAGE!.value, 'native');
     assert.equal(unsayStorage(says('native'), made as {made: true}), true);
     assert.deepEqual([Object.keys(blocks), saysStorage(request)], [['hat'], false]);
+    // Other tabs with the project get these.
+    const holdId = (changed as {before: {id: string}[]}).before[0].id;
+    assert.deepEqual(edits[0], {type: 'change', blockId: holdId, element: 'field', name: 'STORAGE', oldValue: 'native', newValue: 'json-text'});
+    const last = edits.at(-1) as {type: string; blockId: string; ids: string[]};
+    assert.deepEqual([last.type, last.blockId, last.ids.length], ['delete', holdId, 3]);
     // A declared type is another block.
     await makeDeclaration(request);
     assert.equal(saysStorage(request), false);

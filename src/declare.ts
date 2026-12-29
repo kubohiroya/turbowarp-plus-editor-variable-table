@@ -13,12 +13,16 @@ export interface Block {
     id: string; opcode: string; topLevel: boolean; shadow: boolean; parent: string | null; next: string | null;
     inputs: Record<string, Input | undefined>; fields: Record<string, Field | undefined>; x?: number | string; y?: number | string;
 }
+/** An edit of the code, as Blockly tells it. */
+type BlockEdit = {type: 'change'; blockId: string; element: 'field'; name: string; oldValue: string; newValue: string; toJson(): object} |
+    {type: 'delete'; blockId: string; ids: string[]; oldXml?: Element; toJson(): object};
 export interface DeclaringTarget {
     id: string;
     isStage?: boolean;
     sprite?: {name: string};
     blocks?: {_blocks: Record<string, Block | undefined>; deleteBlock(id: string): void;
-        changeBlock?(change: {id: string; element: 'field'; name: string; value: string}): void};
+        /** Where the edits of the code arrive. The editor sends what comes through here to other tabs with the project. */
+        blocklyListen?(event: BlockEdit): void; blockToXML?(id: string, comments: unknown): string};
     comments?: Record<string, {blockId?: string | null; x: number; y: number}>;
 }
 export interface DeclaringVM {
@@ -75,6 +79,18 @@ function blocksFor(target: DeclaringTarget, {list, kind, text}: Declaring): Bloc
         typed('under', ''), ...kind === 'type' ? [typed('schema', text)] : []
     ];
 }
+/** Every block of a script that starts with `id`, and the shadows under them. */
+function idsFrom(blocks: Record<string, Block | undefined>, id: string | null): string[] {
+    const block = blocks[id ?? ''];
+    return block ? [block.id, ...new Set(Object.values(block.inputs).flatMap(input => [...idsFrom(blocks, input!.block), ...idsFrom(blocks, input!.shadow)])),
+        ...idsFrom(blocks, block.next)] : [];
+}
+function deleteBlock({blocks, comments}: DeclaringTarget, blockId: string) {
+    if (!blocks!.blocklyListen) return blocks!.deleteBlock(blockId);
+    const edit = {type: 'delete' as const, blockId, ids: idsFrom(blocks!._blocks, blockId)};
+    const xml = typeof DOMParser === 'undefined' ? undefined : blocks!.blockToXML?.(blockId, comments);
+    blocks!.blocklyListen({...edit, oldXml: xml ? new DOMParser().parseFromString(xml, 'text/xml').documentElement : undefined, toJson: () => edit});
+}
 const catalogTimeout = 15_000;
 /** Where the catalog has an extension. Whether the project may load it from there is up to the VM. */
 async function addressOf(catalog: ExtensionCatalog, id: string): Promise<string | undefined> {
@@ -103,7 +119,7 @@ export async function makeDeclaration(request: Declaring): Promise<Failure | und
     }
     if (vm.runtime.getTargetById(targetId) !== target) return {failed: 'gone'};
     const read = request.isRead();
-    if (!read) for (const block of declarations(target, list.id, kind)) if (said(target, block, kind) === text) target.blocks.deleteBlock(block.id);
+    if (!read) for (const block of declarations(target, list.id, kind)) if (said(target, block, kind) === text) deleteBlock(target, block.id);
     show(vm, targetId);
     return read ? undefined : {failed: 'unread'};
 }
@@ -118,7 +134,7 @@ export function removeDeclaration({vm, targetId, list, kind, text}: Pick<Declari
     if (!target || !found.length) return true;
     const own = found.find(block => said(target, block, kind) === text && block.topLevel && !block.next);
     if (!own) return false;
-    target.blocks!.deleteBlock(own.id);
+    deleteBlock(target, own.id);
     show(vm, targetId);
     return true;
 }
@@ -131,7 +147,11 @@ export const saysStorage = ({vm, targetId, list}: Place) => declarations(vm.runt
 export type Said = {made: true} | {made?: false; before: {id: string; value: string}[]};
 function setStorage({vm, targetId}: Place, changes: {id: string; value: string}[]) {
     const {blocks} = vm.runtime.getTargetById(targetId)!;
-    for (const {id, value} of changes) blocks!.changeBlock!({id, element: 'field', name: 'STORAGE', value});
+    for (const {id, value} of changes) {
+        const edit = {type: 'change' as const, blockId: id, element: 'field' as const, name: 'STORAGE',
+            oldValue: String(blocks!._blocks[id]!.fields.STORAGE?.value ?? ''), newValue: value};
+        blocks!.blocklyListen!({...edit, toJson: () => edit});
+    }
     vm.runtime.emitProjectChanged?.();
     show(vm, targetId);
 }
@@ -140,7 +160,7 @@ export async function sayStorage(request: Omit<Declaring, 'kind'>): Promise<Fail
     const target = request.vm.runtime.getTargetById(request.targetId);
     const found = declarations(target, request.list.id, 'storage');
     if (!found.length) return await makeDeclaration({...request, kind: 'storage'}) ?? {made: true};
-    if (!target!.blocks!.changeBlock) return {failed: 'gone'};
+    if (!target!.blocks!.blocklyListen) return {failed: 'gone'};
     const before = found.map(({id, fields}) => ({id, value: String(fields.STORAGE?.value ?? '')}));
     setStorage(request, before.map(({id}) => ({id, value: request.text})));
     if (request.isRead()) return {before};
