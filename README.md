@@ -43,6 +43,7 @@ table.dispose();
 - Values that do not fit are marked in the table and the tree. They can still be entered.
 - An empty list shows the declared properties as columns. A new row gets its required keys with empty values.
 - When the schema cannot be read, the reason is shown and the type is guessed from the items.
+- A cell whose values are listed with `enum` or `const` is chosen from a menu, with “No key” for a key that is not required. A value outside the choices stays until you pick another. “Enter another value…” lets you type freely as before.
 - The keywords are `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems` and `maxItems`.
 - Where the items themselves are numbers or booleans, text such as `5` counts as one, since blocks put text into a list.
 
