@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 export * from './model.ts';
 export {readSchema} from './read-schema.ts';
-export {ListEditor, type ListEditorProps} from './list-editor.tsx';
+export {ListEditor, type DeclarationMaker, type ListEditorProps} from './list-editor.tsx';
 export {mountVariableTable, maxItems, type VariableTableOptions, type VariableTableVM} from './mount.tsx';
