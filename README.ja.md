@@ -36,9 +36,19 @@ table.dispose();
 
 `ListEditor` はVMにつながない React コンポーネントです。`./model` はDOMもVMも使わない変換と編集の処理です。
 
+## 型の宣言
+
+`mountVariableTable` は、`vm.runtime` の `ext_` で始まる拡張に `getListDeclaration(targetId, listId)` があれば、リストの宣言をそこから読みます。[Named Values](https://github.com/kubohiroya/turbowarp-named-values) 0.3.0 以降のブロック「[LIST] の各項目は Schema [SCHEMA] に従う」がこれに当たります。
+
+- 宣言と合わない値に、表とツリーで印を付けます。値の代入は止めません。
+- 項目のないリストでも、宣言したプロパティを列に出します。新しい行は、必須のキーを空の値で作ります。
+- Schema を読み取れないときは、理由を出し、中身から推定した型に戻します。
+- 使うキーワードは `type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`minimum`、`maximum`、`minLength`、`maxLength`、`minItems`、`maxItems` です。
+- リストの項目そのものが数値や真偽の場合は、`5` のような文字列も数値として扱います。ブロックがリストに文字列で入れるためです。
+
 ## まだできないこと
 
-- 型の宣言の保存。`ListEditor` は `schema` と `onDeclare` を受け取りますが、`mountVariableTable` は中身から推定した型を表示するだけです。
+- 表から宣言を作ること。`ListEditor` は `onDeclare` を受け取りますが、`mountVariableTable` は渡しません。宣言はブロックで書きます。
 
 ## 開発
 

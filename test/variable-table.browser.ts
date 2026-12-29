@@ -12,12 +12,13 @@ const variables = Object.fromEntries([
     list('scores', [j({name: 'A', score: 82, tags: ['x', 'y']}), j({name: 'B', score: 47}), j({name: 'C', score: null, memo: ''})]),
     list('maze', ['[1,1,1]', '[1,0,1]']), list('floors', ['[[1,2],[3,4]]']),
     list('mixed', [j({a: 1}), '{"a":', 'memo', '{"id":12345678901234567890}']),
-    list('full', Array(200000).fill('x')),
+    list('roster', []), list('full', Array(200000).fill('x')),
     list('log', Array.from({length: 10000}, (_, i) => j({t: i, x: i % 7})))].map(item => [item.id, item]));
 const targets = {cat: {variables}};
 window.changes = 0; window.gone = 0; window.locale = 'ja';
 window.vm = {runtime: {getTargetById: id => targets[id], emitProjectChanged: () => window.changes++},
     setVariableValue(target, id, value) { targets[target].variables[id].value = value; return true; }};
+window.declare = (id, declaration) => { vm.runtime.ext_values = {getListDeclaration: (target, list) => target === 'cat' && list === id ? declaration : undefined}; };
 window.value = id => variables[id].value;
 window.show = id => { window.mounted?.dispose(); document.querySelector('#host').replaceChildren();
     window.mounted = mountVariableTable(document.querySelector('#host'), {vm, targetId: 'cat', variableId: id, getLocale: () => window.locale, onGone: () => window.gone++}); };
@@ -109,6 +110,45 @@ for (const react of ['react', 'react-16'] as const) {
         await cell(page, 0, 0).click();
         await type(page, '2');
         assert.deepEqual(await value(page, 'mixed'), ['{"a":2}', '{"a":', 'memo', '{"id":12345678901234567890}']);
+    });
+    const player = {type: 'object', required: ['name', 'score'], properties: {name: {type: 'string'}, score: {type: 'integer', maximum: 80},
+        tags: {type: 'array', items: {type: 'number'}}}};
+    const declare = (page: Page, id: string, declaration: unknown) =>
+        page.evaluate(([name, item]) => (window as any).declare(name, item), [id, declaration] as const);
+    run('a declared schema marks what does not fit, in the table and the tree', async page => {
+        await declare(page, 'scores', {text: 'Player', schema: player});
+        await show(page, 'scores');
+        assert.equal(await cell(page, 0, 1).getAttribute('title'), '宣言した範囲や許可する値に入っていません');
+        assert.equal(await cell(page, 0, 2).getAttribute('title'), 'この中に、宣言と合わない値があります');
+        assert.equal(await cell(page, 1, 1).getAttribute('aria-invalid'), null);
+        assert.equal(await cell(page, 2, 1).getAttribute('title'), '宣言した型と合いません（null）');
+        assert.match(await page.locator('.schema summary').innerText(), /型の宣言：Player$/);
+        await cell(page, 1, 1).click();
+        await type(page, '99');
+        assert.equal(await cell(page, 1, 1).getAttribute('aria-invalid'), 'true');
+        await cell(page, 0, 2).click();
+        assert.equal(await page.locator('.node', {hasText: 'x'}).locator('.leaf.bad').last().getAttribute('title'), '宣言した型と合いません（文字列）');
+        if (process.env.SCREENSHOT) {
+            await page.screenshot({path: process.env.SCREENSHOT.replace('.png', '-tree.png')});
+            await page.getByRole('button', {name: '表', exact: true}).click();
+            await page.screenshot({path: process.env.SCREENSHOT});
+        }
+    });
+    run('an empty list has the declared columns, and the declaration is followed as it changes', async page => {
+        await show(page, 'roster');
+        assert.equal(await page.locator('.head button').allInnerTexts().then(texts => texts.join()), '値');
+        await declare(page, 'roster', {text: 'Player', schema: player});
+        await page.locator('.head button', {hasText: 'score'}).waitFor();
+        await page.getByRole('button', {name: '行を追加'}).click();
+        assert.deepEqual(await value(page, 'roster'), ['{"name":"","score":0}']);
+        await declare(page, 'roster', {text: 'Gone', error: 'unknown schema'});
+        await page.locator('.schema .error', {hasText: 'unknown schema'}).waitFor();
+        assert.match(await page.locator('.schema summary').innerText(), /型の宣言：Gone/);
+        await declare(page, 'roster', {text: 'Player'});
+        await page.locator('.schema .error', {hasText: 'Named Functions'}).waitFor();
+        await declare(page, 'roster', undefined);
+        await page.locator('.schema summary', {hasText: 'なし（中身から推定）'}).waitFor();
+        assert.equal(await page.locator('.bad').count(), 0);
     });
     run('a long list draws what is in sight, and a full list takes no more', async page => {
         await show(page, 'log');

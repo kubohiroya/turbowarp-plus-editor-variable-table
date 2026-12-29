@@ -63,3 +63,40 @@ test('plan B gives the same view, and both convert to each other', () => {
     assert.deepEqual(shared, [{a: 1}]);
     assert.equal(m.applySplice([{a: 5}], op, m.native.same), undefined);
 });
+
+const player: m.Schema = {type: 'object', additionalProperties: false, required: ['name', 'score'], properties: {
+    name: {type: 'string', minLength: 1}, score: {type: 'integer', minimum: 1, maximum: 100}, team: {enum: ['red', 'blue']},
+    tags: {type: 'array', items: {type: 'string'}, maxItems: 2}}};
+test('a value that does not fit says why, and marks what holds it', () => {
+    const item = {name: '', score: 1.5, team: 'green', tags: ['a', 2], extra: null};
+    const at = (...path: m.Path) => m.misfitAt(item, player, path);
+    assert.deepEqual([at('name'), at('score'), at('team'), at('tags'), at('tags', 0), at('tags', 1), at('extra'), at()],
+        ['value', 'type', 'value', 'inside', undefined, 'type', 'undeclared', 'inside']);
+    assert.equal(m.misfitAt({name: 'A'}, player, ['score']), 'missing');
+    assert.equal(m.misfitAt({name: 'A'}, player, ['team']), undefined);
+    assert.equal(m.misfitAt({name: 'A'}, player), 'inside');
+    assert.equal(m.misfitAt({name: 'A', score: 101}, player, ['score']), 'value');
+    assert.equal(m.misfitAt({name: 'A', score: 5, tags: ['a', 'b', 'c']}, player, ['tags']), 'value');
+    assert.equal(m.misfitAt({name: 'A', score: 5, tags: ['a']}, player), undefined);
+    assert.equal(m.misfitAt([1, 2, 3], {type: 'array', maxItems: 2}), 'value');
+    assert.equal(m.misfitAt(item, undefined), undefined);
+});
+test('text that a block put into a list fits a number, but text inside an object does not', () => {
+    assert.equal(m.misfitAt('5', {type: 'number'}), undefined);
+    assert.equal(m.misfitAt('5.5', {type: 'integer'}), 'type');
+    assert.equal(m.misfitAt('500', {type: 'number', maximum: 100}), 'value');
+    assert.equal(m.misfitAt('true', {type: 'boolean'}), undefined);
+    assert.equal(m.misfitAt('x', {type: 'number'}), 'type');
+    assert.equal(m.misfitAt({n: '5'}, {properties: {n: {type: 'number'}}}, ['n']), 'type');
+});
+test('a declared schema gives an empty list its columns and new rows their values', () => {
+    assert.deepEqual(m.emptyValue(player), {name: '', score: 1});
+    assert.deepEqual(m.emptyValue({enum: ['red']}), 'red');
+    assert.equal((m.emptyValue({type: 'array', minItems: 1e9, items: {type: 'number'}}) as unknown[]).length, 1000);
+    assert.deepEqual(m.columnKeys([], 'objects', player), ['name', 'score', 'team', 'tags']);
+    assert.deepEqual(m.columnKeys([{ok: true, value: {z: 1, score: 2}}], 'objects', player), ['name', 'score', 'team', 'tags', 'z']);
+    const row: m.Schema = {type: 'array', minItems: 2, items: {type: 'number'}};
+    assert.deepEqual([m.schemaKind(player), m.schemaKind(row), m.schemaKind({type: 'array', items: row}), m.schemaKind(undefined)],
+        ['objects', 'matrix', 'nested', 'scalars']);
+    assert.deepEqual(m.columnKeys([], 'matrix', row), [0, 1]);
+});
