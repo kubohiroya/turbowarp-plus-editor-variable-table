@@ -89,6 +89,30 @@ for (const react of ['react', 'react-16'] as const) {
         await page.getByRole('button', {name: '元に戻す'}).click();
         assert.equal((await value(page, 'scores'))[0], '{"name":"A","score":82,"tags":["x","y"]}');
     });
+    run('a refused undo stays pending and only successful commits notify', async page => {
+        await show(page, 'held');
+        const changes = () => page.evaluate(() => (window as any).changes);
+        const undo = page.getByRole('button', {name: '元に戻す'});
+        const redo = page.getByRole('button', {name: 'やり直す'});
+        await cell(page, 0, 1).click();
+        await type(page, '90');
+        assert.equal(await changes(), 1);
+        await page.evaluate(() => {
+            const vm = (window as any).vm;
+            const original = vm.setVariableValue;
+            vm.setVariableValue = () => {vm.setVariableValue = original; return false;};
+        });
+        await undo.click();
+        assert.equal(await changes(), 1);
+        assert.equal((await value(page, 'held'))[0].score, 90);
+        assert.ok(await redo.isDisabled());
+        await undo.click();
+        assert.equal(await changes(), 2);
+        assert.equal((await value(page, 'held'))[0].score, 82);
+        await redo.click();
+        assert.equal(await changes(), 3);
+        assert.equal((await value(page, 'held'))[0].score, 90);
+    });
     run('no key, null and empty text look different, and sorting leaves the list alone', async page => {
         await show(page, 'scores');
         const before = await value(page, 'scores');
@@ -360,6 +384,37 @@ for (const react of ['react', 'react-16'] as const) {
         await page.getByRole('button', {name: '元に戻す'}).click();
         await holding.locator('summary', {hasText: /値のまま$/}).waitFor();
         assert.deepEqual((await value(page, 'mixed'))[0], {a: 1});
+    });
+    for (const stale of ['closed', 'replaced']) run('a pending storage switch stops when the table is ' + stale, async page => {
+        await page.evaluate(() => {
+            const host = window as any;
+            host.code({loaded: false});
+            const share = host.vm.shareBlocksToTarget;
+            host.vm.shareBlocksToTarget = async given => {
+                await new Promise(resolve => { host.resume = resolve; });
+                await share(given);
+                host.shared = true;
+            };
+        });
+        await show(page, 'mixed');
+        const before = await value(page, 'mixed');
+        await page.locator('.schema', {hasText: '項目の持ち方'}).locator('summary').click();
+        await page.getByRole('button', {name: '値のままに切り替える…'}).click();
+        await page.getByRole('button', {name: '切り替える', exact: true}).click();
+        await page.waitForFunction(() => (window as any).resume);
+        await page.evaluate(reason => {
+            const host = window as any;
+            if (reason === 'closed') host.mounted.dispose();
+            else {
+                const variables = host.vm.runtime.getTargetById('cat').variables;
+                variables.mixed = {...variables.mixed, value: [...variables.mixed.value]};
+            }
+            host.resume();
+        }, stale);
+        await page.waitForFunction(() => (window as any).shared);
+        assert.deepEqual(await value(page, 'mixed'), before);
+        assert.equal(await page.evaluate(() => (window as any).changes), 0);
+        assert.equal(await page.evaluate(() => Object.keys((window as any).blocks).length), 0);
     });
     run('a list without a block becomes JSON text without one, and text that is left becomes values', async page => {
         await page.evaluate(() => (window as any).code());

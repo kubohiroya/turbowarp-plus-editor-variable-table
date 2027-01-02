@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 /** Connects the editor to a list variable of a running project. */
 import * as React from 'react';
+import {commitVariableValue} from '@kubohiroya/turbowarp-plus-editor-project-model/sprite-variable-edit';
 import {render, unmountComponentAtNode} from 'react-dom';
 import {css} from './css.ts';
 import {makeDeclaration, namedValues, removeDeclaration, sayStorage, saysStorage, unsayStorage, type Said, type DeclaringTarget, type DeclaringVM, type ExtensionCatalog} from './declare.ts';
@@ -114,7 +115,7 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
     };
     refreshed(refresh);
     const closed = React.useRef(false);
-    React.useEffect(() => { closed.current = false; return () => { closed.current = true; }; }, []);
+    React.useLayoutEffect(() => { closed.current = false; return () => { closed.current = true; }; }, []);
     const t = labels(variable.japanese);
     const {declaration} = variable;
     const storage = React.useMemo(() => variable.storage ?? guessStorage(variable.items), [variable.storage, variable.items]);
@@ -129,9 +130,7 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
             setNotice(full ? t.full : failure);
             return false;
         }
-        if (!vm.setVariableValue(targetId, variableId, items)) return false;
-        current._monitorUpToDate = false;
-        vm.runtime.emitProjectChanged?.();
+        if (closed.current || !commitVariableValue(vm, targetId, variableId, items, current)) return false;
         setNotice('');
         refresh();
         return true;
@@ -141,7 +140,8 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         const list = read();
         if (!list || making) return;
         setMaking(true);
-        const failure = await makeDeclaration({vm, targetId, list, kind: 'type', text, catalog: options.catalog, isRead: () => readDeclaration(options)?.text === text});
+        const failure = await makeDeclaration({vm, targetId, list, kind: 'type', text, catalog: options.catalog,
+            isRead: () => !closed.current && read() === list && readDeclaration(options)?.text === text});
         // The tab may have closed while the extension loaded.
         if (closed.current) return;
         setMaking(false);
@@ -155,7 +155,8 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         let said: Said | undefined;
         if (needsBlock(readStorage(options)?.id, to)) {
             setMaking(true);
-            const result = await sayStorage({vm, targetId, list, text: to, catalog: options.catalog, isRead: () => readStorage(options)?.id === to});
+            const result = await sayStorage({vm, targetId, list, text: to, catalog: options.catalog,
+                isRead: () => !closed.current && read() === list && readStorage(options)?.id === to});
             if (closed.current) return;
             setMaking(false);
             if ('failed' in result) {
@@ -164,8 +165,9 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
             }
             said = result;
         }
-        // The project may have changed the items while the extension loaded.
-        const before = [...read()?.value as ListItem[] ?? []];
+        // A new variable can reuse the ID while the storage extension is loading.
+        if (read() !== list) return refresh();
+        const before = [...list.value as ListItem[]];
         const items = spliceBetween(before, switchTo(before, to).items);
         if (items && !splice(items, t.notApplied, native.same)) {
             if (said) unsayStorage({vm, targetId, list, text: to}, said);
