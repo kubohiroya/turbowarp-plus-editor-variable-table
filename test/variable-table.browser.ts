@@ -89,6 +89,30 @@ for (const react of ['react', 'react-16'] as const) {
         await page.getByRole('button', {name: '元に戻す'}).click();
         assert.equal((await value(page, 'scores'))[0], '{"name":"A","score":82,"tags":["x","y"]}');
     });
+    run('a refused undo stays pending and only successful commits notify', async page => {
+        await show(page, 'held');
+        const changes = () => page.evaluate(() => (window as any).changes);
+        const undo = page.getByRole('button', {name: '元に戻す'});
+        const redo = page.getByRole('button', {name: 'やり直す'});
+        await cell(page, 0, 1).click();
+        await type(page, '90');
+        assert.equal(await changes(), 1);
+        await page.evaluate(() => {
+            const vm = (window as any).vm;
+            const original = vm.setVariableValue;
+            vm.setVariableValue = () => {vm.setVariableValue = original; return false;};
+        });
+        await undo.click();
+        assert.equal(await changes(), 1);
+        assert.equal((await value(page, 'held'))[0].score, 90);
+        assert.ok(await redo.isDisabled());
+        await undo.click();
+        assert.equal(await changes(), 2);
+        assert.equal((await value(page, 'held'))[0].score, 82);
+        await redo.click();
+        assert.equal(await changes(), 3);
+        assert.equal((await value(page, 'held'))[0].score, 90);
+    });
     run('no key, null and empty text look different, and sorting leaves the list alone', async page => {
         await show(page, 'scores');
         const before = await value(page, 'scores');
