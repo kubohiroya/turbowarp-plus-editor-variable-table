@@ -115,7 +115,7 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
     };
     refreshed(refresh);
     const closed = React.useRef(false);
-    React.useEffect(() => { closed.current = false; return () => { closed.current = true; }; }, []);
+    React.useLayoutEffect(() => { closed.current = false; return () => { closed.current = true; }; }, []);
     const t = labels(variable.japanese);
     const {declaration} = variable;
     const storage = React.useMemo(() => variable.storage ?? guessStorage(variable.items), [variable.storage, variable.items]);
@@ -140,7 +140,8 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         const list = read();
         if (!list || making) return;
         setMaking(true);
-        const failure = await makeDeclaration({vm, targetId, list, kind: 'type', text, catalog: options.catalog, isRead: () => readDeclaration(options)?.text === text});
+        const failure = await makeDeclaration({vm, targetId, list, kind: 'type', text, catalog: options.catalog,
+            isRead: () => !closed.current && read() === list && readDeclaration(options)?.text === text});
         // The tab may have closed while the extension loaded.
         if (closed.current) return;
         setMaking(false);
@@ -154,7 +155,8 @@ function Connected({options, refreshed}: {options: VariableTableOptions; refresh
         let said: Said | undefined;
         if (needsBlock(readStorage(options)?.id, to)) {
             setMaking(true);
-            const result = await sayStorage({vm, targetId, list, text: to, catalog: options.catalog, isRead: () => readStorage(options)?.id === to});
+            const result = await sayStorage({vm, targetId, list, text: to, catalog: options.catalog,
+                isRead: () => !closed.current && read() === list && readStorage(options)?.id === to});
             if (closed.current) return;
             setMaking(false);
             if ('failed' in result) {
